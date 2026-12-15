@@ -1,0 +1,204 @@
+// Package textfile はテキストファイルを読み込み、文字コードと改行コードを保ったまま保存する。
+package textfile
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/unicode"
+)
+
+// Encoding は対応している文字コード。
+type Encoding int
+
+const (
+	UTF8 Encoding = iota
+	ShiftJIS
+	EUCJP
+	UTF16LE
+	UTF16BE
+	Latin1
+)
+
+func (e Encoding) String() string {
+	return [...]string{"UTF-8", "Shift_JIS", "EUC-JP", "UTF-16LE", "UTF-16BE", "Latin-1"}[e]
+}
+
+func (e Encoding) codec() encoding.Encoding {
+	switch e {
+	case ShiftJIS:
+		return japanese.ShiftJIS
+	case EUCJP:
+		return japanese.EUCJP
+	case UTF16LE:
+		return unicode.UTF16(unicode.LittleEndian, unicode.UseBOM)
+	case UTF16BE:
+		return unicode.UTF16(unicode.BigEndian, unicode.UseBOM)
+	case Latin1:
+		return charmap.ISO8859_1
+	}
+	return nil // UTF-8 は変換不要
+}
+
+// ErrBinary はバイナリファイルを読もうとしたときのエラー。
+var ErrBinary = errors.New("バイナリファイルのため、テキスト比較できません")
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// File は読み込んだテキストファイル。
+type File struct {
+	Path            string
+	Exists          bool
+	Lines           []string
+	Enc             Encoding
+	BOM             bool // UTF-8 の BOM 付きか
+	CRLF            bool
+	TrailingNewline bool
+}
+
+// LineEnding は改行コードの表示名。
+func (f *File) LineEnding() string {
+	if f.CRLF {
+		return "CRLF"
+	}
+	return "LF"
+}
+
+// Load はファイルを読み込む。存在しないパスは空のファイルとして扱う（フォルダ比較の「片側のみ」用）。
+func Load(path string) (*File, error) {
+	f := &File{Path: path, TrailingNewline: true}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	f.Exists = true
+
+	text, enc, bom, err := decode(data)
+	if err != nil {
+		return f, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	f.Enc, f.BOM = enc, bom
+
+	if strings.Contains(text, "\r\n") {
+		f.CRLF = true
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+	}
+	lines := strings.Split(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+		f.TrailingNewline = true
+	} else {
+		f.TrailingNewline = false
+	}
+	f.Lines = lines
+	return f, nil
+}
+
+func decode(data []byte) (string, Encoding, bool, error) {
+	switch {
+	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}):
+		s, err := UTF16LE.codec().NewDecoder().Bytes(data)
+		return string(s), UTF16LE, false, err
+	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
+		s, err := UTF16BE.codec().NewDecoder().Bytes(data)
+		return string(s), UTF16BE, false, err
+	}
+
+	head := data
+	if len(head) > 8000 {
+		head = head[:8000]
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		return "", UTF8, false, ErrBinary
+	}
+
+	if bytes.HasPrefix(data, utf8BOM) && utf8.Valid(data[3:]) {
+		return string(data[3:]), UTF8, true, nil
+	}
+	if utf8.Valid(data) {
+		return string(data), UTF8, false, nil
+	}
+	// 日本語の文字コードを順に試し、元のバイト列に戻せるものを採用する
+	for _, enc := range []Encoding{ShiftJIS, EUCJP} {
+		s, err := enc.codec().NewDecoder().Bytes(data)
+		if err != nil || bytes.ContainsRune(s, utf8.RuneError) {
+			continue
+		}
+		back, err := enc.codec().NewEncoder().Bytes(s)
+		if err == nil && bytes.Equal(back, data) {
+			return string(s), enc, false, nil
+		}
+	}
+	s, err := Latin1.codec().NewDecoder().Bytes(data)
+	return string(s), Latin1, false, err
+}
+
+// Serialize は保存用の文字列を作る（文字コード変換前）。
+func (f *File) Serialize() string {
+	if len(f.Lines) == 0 {
+		return ""
+	}
+	nl := "\n"
+	if f.CRLF {
+		nl = "\r\n"
+	}
+	s := strings.Join(f.Lines, nl)
+	if f.TrailingNewline {
+		s += nl
+	}
+	return s
+}
+
+// Save は元の文字コード・改行コードで保存する。
+func (f *File) Save() error {
+	text := f.Serialize()
+	var data []byte
+	if c := f.Enc.codec(); c != nil {
+		b, err := c.NewEncoder().Bytes([]byte(text))
+		if err != nil {
+			return fmt.Errorf("%s で表せない文字が含まれているため保存できません: %w", f.Enc, err)
+		}
+		data = b
+	} else {
+		data = []byte(text)
+		if f.BOM {
+			data = append(append([]byte{}, utf8BOM...), data...)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+		return err
+	}
+	tmp := f.Path + ".macmerge-tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if info, err := os.Stat(f.Path); err == nil {
+		_ = os.Chmod(tmp, info.Mode().Perm())
+	}
+	if err := os.Rename(tmp, f.Path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	f.Exists = true
+	return nil
+}
+
+// LoadLines は文字コードを判別して行の配列を返す（CLI 用）。
+func LoadLines(path string) ([]string, error) {
+	f, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	return f.Lines, nil
+}

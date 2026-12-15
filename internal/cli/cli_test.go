@@ -1,0 +1,159 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setup(t *testing.T) (string, string) {
+	l, r := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(l, "same.txt"), "hello\n")
+	write(t, filepath.Join(r, "same.txt"), "hello\n")
+	write(t, filepath.Join(l, "src/main.go"), "a\nb\nc\n")
+	write(t, filepath.Join(r, "src/main.go"), "a\nB\nc\nd\n")
+	write(t, filepath.Join(l, "old.txt"), "x")
+	write(t, filepath.Join(r, "new.txt"), "y")
+	write(t, filepath.Join(l, "img.bin"), "\x00\x01")
+	write(t, filepath.Join(r, "img.bin"), "\x00\x02")
+	return l, r
+}
+
+func run(t *testing.T, args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := Run(args, &out, &errb, nil)
+	return code, out.String(), errb.String()
+}
+
+func TestDirectoryJSON(t *testing.T) {
+	l, r := setup(t)
+	code, out, stderr := run(t, "--json", l, r)
+	if code != ExitDiff {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	var rep DirReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err, out)
+	}
+	want := Summary{Total: 5, Identical: 1, Different: 2, LeftOnly: 1, RightOnly: 1}
+	if rep.Type != "directory" || rep.Summary != want || len(rep.Items) != 5 {
+		t.Fatalf("got %+v", rep)
+	}
+	for _, it := range rep.Items {
+		if len(it.Hunks) != 0 {
+			t.Fatalf("hunks without --hunks: %+v", it)
+		}
+		if it.Path == "old.txt" && (it.Status != "leftOnly" || it.Left == nil || it.Right != nil) {
+			t.Fatalf("old.txt: %+v", it)
+		}
+	}
+}
+
+func TestOnlyDiffAndHunks(t *testing.T) {
+	l, r := setup(t)
+	// オプションはパスの後ろに書いてもよい
+	code, out, _ := run(t, l, r, "--json", "--only-diff", "--hunks", "--compact")
+	if code != ExitDiff {
+		t.Fatalf("code=%d", code)
+	}
+	if strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatal("--compact should be one line")
+	}
+	var rep DirReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Items) != 4 {
+		t.Fatalf("items = %d", len(rep.Items))
+	}
+	for _, it := range rep.Items {
+		switch it.Path {
+		case "src/main.go":
+			if len(it.Hunks) != 2 {
+				t.Fatalf("hunks = %+v", it.Hunks)
+			}
+			h := it.Hunks[0]
+			if h.Left.Start != 2 || h.Left.Count != 1 || h.Left.Lines[0] != "b" || h.Right.Lines[0] != "B" {
+				t.Fatalf("hunk0 = %+v", h)
+			}
+			h = it.Hunks[1]
+			if h.Left.Count != 0 || h.Left.Start != 4 || h.Right.Start != 4 || h.Right.Lines[0] != "d" {
+				t.Fatalf("hunk1 = %+v", h)
+			}
+		case "img.bin":
+			if !it.Binary || it.Hunks != nil {
+				t.Fatalf("img.bin = %+v", it)
+			}
+		}
+	}
+}
+
+func TestFileJSON(t *testing.T) {
+	l, r := setup(t)
+	code, out, _ := run(t, "--json", filepath.Join(l, "src/main.go"), filepath.Join(r, "src/main.go"))
+	var rep FileReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if code != ExitDiff || rep.Type != "file" || rep.Identical || len(rep.Hunks) != 2 {
+		t.Fatalf("code=%d rep=%+v", code, rep)
+	}
+
+	code, out, _ = run(t, "--json", filepath.Join(l, "same.txt"), filepath.Join(r, "same.txt"))
+	if code != ExitSame || !strings.Contains(out, `"identical": true`) || !strings.Contains(out, `"hunks": []`) {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+}
+
+func TestIdenticalDirs(t *testing.T) {
+	l, r := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(l, "a.txt"), "1")
+	write(t, filepath.Join(r, "a.txt"), "1")
+	if code, _, _ := run(t, "--json", l, r); code != ExitSame {
+		t.Fatalf("code=%d", code)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	l, r := setup(t)
+	if code, _, _ := run(t, "--json", l); code != ExitError {
+		t.Fatal("missing arg")
+	}
+	if code, _, _ := run(t, "--json", l, filepath.Join(r, "same.txt")); code != ExitError {
+		t.Fatal("dir vs file")
+	}
+	if code, _, _ := run(t, "--json", l, "/no/such/dir"); code != ExitError {
+		t.Fatal("not found")
+	}
+	if code, _, _ := run(t, "--json", "--bogus", l, r); code != ExitError {
+		t.Fatal("unknown flag")
+	}
+}
+
+func TestIsCLI(t *testing.T) {
+	if !IsCLI([]string{"a", "b", "--json"}) || IsCLI([]string{"a", "b"}) || IsCLI([]string{"--", "--json"}) {
+		t.Fatal("IsCLI")
+	}
+}
+
+func TestSplitLines(t *testing.T) {
+	if got := SplitLines("a\r\nb"); len(got) != 2 || got[1] != "b" {
+		t.Fatal(got)
+	}
+	if got := SplitLines(""); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

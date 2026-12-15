@@ -1,0 +1,4 @@
+/macmerge
+/MacMerge.app
+*.macmerge-tmp
+/macmerge-cli
