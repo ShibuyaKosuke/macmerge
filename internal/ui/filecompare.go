@@ -33,6 +33,7 @@ type fileCompare struct {
 	leftDirty, rightDirty bool
 	undo                  []snapshot
 	unreadable            string // 読み込めず比較できないときの説明（比較できるときは空）
+	askingL, askingR      bool   // 「ファイルが変更されています」の確認を表示中か
 
 	list             *widget.List
 	overview         *overviewBar
@@ -470,28 +471,114 @@ func (fc *fileCompare) copyAll(toRight bool) {
 
 // MARK: 保存
 
-func (fc *fileCompare) save(left bool) {
-	f := fc.right
+func (fc *fileCompare) file(left bool) *textfile.File {
 	if left {
-		f = fc.left
+		return fc.left
 	}
-	if err := f.Save(); err != nil {
+	return fc.right
+}
+
+func (fc *fileCompare) save(left bool) {
+	switch err := fc.file(left).Save(); {
+	case errors.Is(err, textfile.ErrChangedOnDisk):
+		fc.askChangedOnDisk(left)
+	case err != nil:
 		dialog.ShowError(err, fc.win)
-		return
+	default:
+		fc.markSynced(left)
+		fc.updateHeader()
 	}
-	// 保存した側は、履歴のどの時点に戻してもファイルと違う内容になるので、未保存として扱う
+}
+
+// markSynced は、その側の画面の内容とファイルが同じになったことを記録する。
+// 履歴のどの時点に戻してもファイルと違う内容になるので、履歴はすべて未保存として扱う。
+func (fc *fileCompare) markSynced(left bool) {
 	if left {
 		fc.leftDirty = false
-		for i := range fc.undo {
-			fc.undo[i].leftDirty = true
-		}
 	} else {
 		fc.rightDirty = false
-		for i := range fc.undo {
+	}
+	for i := range fc.undo {
+		if left {
+			fc.undo[i].leftDirty = true
+		} else {
 			fc.undo[i].rightDirty = true
 		}
 	}
+}
+
+// askChangedOnDisk は、開いたあとに別のアプリが変更したファイルをどう保存するかを選んでもらう。
+func (fc *fileCompare) askChangedOnDisk(left bool) {
+	asking := &fc.askingR
+	if left {
+		asking = &fc.askingL
+	}
+	if *asking {
+		return // ⌘S を続けて押しても、同じ確認を重ねない
+	}
+	*asking = true
+
+	msg := widget.NewLabel(filepath.Base(fc.file(left).Path) + " は、開いたあとに別のアプリで変更されています。まだ保存していません。\n\n" +
+		"・別ファイルに保存: この画面の内容を新しいファイルに保存します。元のファイルは変わりません。\n" +
+		"・変更後の内容を読み込む: この画面の内容を置き換えます。「元に戻す」で戻せます。\n" +
+		"・上書き保存: 別のアプリの変更は失われます。")
+	d := dialog.NewCustomWithoutButtons("ファイルが変更されています", msg, fc.win)
+	button := func(label string, imp widget.Importance, f func()) fyne.CanvasObject {
+		b := widget.NewButton(label, func() {
+			d.Hide()
+			f()
+		})
+		b.Importance = imp
+		return b
+	}
+	d.SetButtons([]fyne.CanvasObject{
+		button("キャンセル", widget.MediumImportance, func() {}),
+		button("上書き保存", widget.DangerImportance, func() { fc.overwrite(left) }),
+		button("変更後の内容を読み込む", widget.MediumImportance, func() { fc.loadFromDisk(left) }),
+		button("別ファイルに保存", widget.HighImportance, func() { fc.saveCopy(left) }),
+	})
+	d.SetOnClosed(func() { *asking = false })
+	d.Show()
+}
+
+func (fc *fileCompare) overwrite(left bool) {
+	if err := fc.file(left).Overwrite(); err != nil {
+		dialog.ShowError(err, fc.win)
+		return
+	}
+	fc.markSynced(left)
 	fc.updateHeader()
+}
+
+// loadFromDisk は片側だけを読み込み直す。反対側の未保存の変更はそのまま残し、
+// 置き換える前の内容には「元に戻す」で戻れるようにする。
+func (fc *fileCompare) loadFromDisk(left bool) {
+	f, err := textfile.Load(fc.file(left).Path)
+	if err != nil {
+		dialog.ShowError(err, fc.win) // 読めないときは、画面の内容を残す
+		return
+	}
+	fc.pushUndo()
+	if left {
+		fc.left = f
+	} else {
+		fc.right = f
+	}
+	fc.markSynced(left)
+	fc.current, fc.selected = -1, -1
+	fc.recompute()
+	fc.list.UnselectAll()
+	fc.refreshAll()
+}
+
+// saveCopy は別ファイルに保存する。元のファイルにはまだ保存していないので、未保存の印は残す。
+func (fc *fileCompare) saveCopy(left bool) {
+	path, err := fc.file(left).SaveCopy()
+	if err != nil {
+		dialog.ShowError(err, fc.win)
+		return
+	}
+	dialog.ShowInformation("別ファイルに保存しました", filepath.Base(path)+"\n元のファイルは変更していません。", fc.win)
 }
 
 func (fc *fileCompare) saveAll() {

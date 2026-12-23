@@ -24,7 +24,8 @@ type folderCompare struct {
 	items         []folder.Item
 	visible       []folder.Item
 	hideIdentical bool
-	selected      int // visible 内の行（無いとき -1）
+	selected      int          // visible 内の行（無いとき -1）
+	background    func(func()) // 時間のかかる処理の動かし方（テストではその場で実行する）
 
 	table    *widget.Table
 	status   *widget.Label
@@ -33,7 +34,7 @@ type folderCompare struct {
 
 // ShowFolderCompare はフォルダ比較ウィンドウを開く。
 func ShowFolderCompare(a fyne.App, left, right string) {
-	fv := &folderCompare{app: a, left: left, right: right, selected: -1}
+	fv := &folderCompare{app: a, left: left, right: right, selected: -1, background: func(f func()) { go f() }}
 	fv.win = a.NewWindow(filepath.Base(left) + " ↔ " + filepath.Base(right))
 	fv.build()
 	fv.win.Resize(fyne.NewSize(1100, 700))
@@ -163,7 +164,7 @@ func (fv *folderCompare) rescan() {
 	fv.progress.Start()
 	fv.status.SetText("比較中…")
 	left, right := fv.left, fv.right
-	go func() {
+	fv.background(func() {
 		items := folder.Compare(left, right)
 		fyne.Do(func() {
 			fv.items = items
@@ -171,7 +172,7 @@ func (fv *folderCompare) rescan() {
 			fv.progress.Hide()
 			fv.applyFilter()
 		})
-	}()
+	})
 }
 
 func (fv *folderCompare) applyFilter() {
@@ -211,6 +212,15 @@ func (fv *folderCompare) confirmCopy(toRight bool) {
 		dialog.ShowInformation("コピーできません", "コピー元のファイルがありません。", fv.win)
 		return
 	}
+	rel := filepath.FromSlash(it.Rel)
+	src, dst := filepath.Join(fv.left, rel), filepath.Join(fv.right, rel)
+	if !toRight {
+		src, dst = dst, src
+	}
+	if folder.SameFile(src, dst) {
+		dialog.ShowInformation("コピーは不要です", it.Rel+" は、左右が同じファイルを指しています。\nどちらを変更しても両方に反映されます。", fv.win)
+		return
+	}
 	side := "左"
 	if toRight {
 		side = "右"
@@ -219,11 +229,6 @@ func (fv *folderCompare) confirmCopy(toRight bool) {
 	dialog.ShowConfirm("上書きコピー", msg, func(ok bool) {
 		if !ok {
 			return
-		}
-		rel := filepath.FromSlash(it.Rel)
-		src, dst := filepath.Join(fv.left, rel), filepath.Join(fv.right, rel)
-		if !toRight {
-			src, dst = dst, src
 		}
 		if err := folder.CopyFile(src, dst); err != nil {
 			dialog.ShowError(err, fv.win)

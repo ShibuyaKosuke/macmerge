@@ -3,6 +3,7 @@ package textfile
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -55,6 +56,9 @@ var ErrBinary = errors.New("バイナリファイルのため、テキスト比�
 // 中身が分からないまま上書きすると元のデータが失われるため、保存は必ず断る。
 var ErrNotLoaded = errors.New("読み込めなかったファイルのため、保存できません")
 
+// ErrChangedOnDisk は、読み込んだあとにディスク上のファイルが変更されていたときのエラー。
+var ErrChangedOnDisk = errors.New("開いたあとに、別のアプリで変更されています")
+
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // File は読み込んだテキストファイル。
@@ -67,7 +71,8 @@ type File struct {
 	CRLF            bool
 	TrailingNewline bool
 
-	loadFailed bool // 読み込みに失敗し、Lines が実際の中身を表していない
+	loadFailed bool              // 読み込みに失敗し、Lines が実際の中身を表していない
+	diskSum    [sha256.Size]byte // 最後に読み書きしたときのファイルの中身（Exists のときだけ有効）
 }
 
 // Loaded は中身を正しく読み込めたか（編集・保存してよいか）を返す。
@@ -94,6 +99,7 @@ func Load(path string) (*File, error) {
 		return f, err
 	}
 	f.Exists = true
+	f.diskSum = sha256.Sum256(data)
 
 	text, enc, bom, err := decode(data)
 	if err != nil {
@@ -185,24 +191,99 @@ func (f *File) Serialize() string {
 }
 
 // Save は元の文字コード・改行コードで保存する。
+// 読み込んだあとにほかのアプリが変更していたら、何も書かずに ErrChangedOnDisk を返す。
 func (f *File) Save() error {
+	data, err := f.encode()
+	if err != nil {
+		return err
+	}
+	if err := f.checkDisk(data); err != nil {
+		return err
+	}
+	return f.write(data)
+}
+
+// Overwrite は、ほかのアプリの変更があっても上書き保存する。
+func (f *File) Overwrite() error {
+	data, err := f.encode()
+	if err != nil {
+		return err
+	}
+	return f.write(data)
+}
+
+// SaveCopy は元のファイルに触らず、同じフォルダに新しい名前で保存して、そのパスを返す。
+func (f *File) SaveCopy() (string, error) {
+	data, err := f.encode()
+	if err != nil {
+		return "", err
+	}
+	ext := filepath.Ext(f.Path)
+	stem := strings.TrimSuffix(f.Path, ext)
+	if strings.HasSuffix(stem, string(filepath.Separator)) { // .bashrc のような名前は全体を語幹とみなす
+		stem, ext = f.Path, ""
+	}
+	for i := 1; ; i++ {
+		path := fmt.Sprintf("%s-macmerge-%d%s", stem, i, ext)
+		out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			continue // 既にあるファイルは上書きしない
+		}
+		if err != nil {
+			return "", err
+		}
+		if info, err := os.Stat(f.Path); err == nil {
+			_ = out.Chmod(info.Mode().Perm())
+		}
+		_, err = out.Write(data)
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(path)
+			return "", err
+		}
+		return path, nil
+	}
+}
+
+// checkDisk は、ディスク上のファイルが最後に読み書きしたときのままかを確かめる。
+// 更新日時ではなく中身で比べるので、内容が同じなら変更とはみなさない。
+// 消えている場合や、これから書く内容と同じ場合は、失うものがないので問題なしとする。
+func (f *File) checkDisk(next []byte) error {
+	now, err := os.ReadFile(f.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if f.Exists && sha256.Sum256(now) == f.diskSum || bytes.Equal(now, next) {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", filepath.Base(f.Path), ErrChangedOnDisk)
+}
+
+// encode は保存するバイト列を作る。
+func (f *File) encode() ([]byte, error) {
 	if f.loadFailed {
-		return fmt.Errorf("%s: %w", filepath.Base(f.Path), ErrNotLoaded)
+		return nil, fmt.Errorf("%s: %w", filepath.Base(f.Path), ErrNotLoaded)
 	}
 	text := f.Serialize()
-	var data []byte
 	if c := f.Enc.codec(); c != nil {
-		b, err := c.NewEncoder().Bytes([]byte(text))
+		data, err := c.NewEncoder().Bytes([]byte(text))
 		if err != nil {
-			return fmt.Errorf("%s で表せない文字が含まれているため保存できません: %w", f.Enc, err)
+			return nil, fmt.Errorf("%s で表せない文字が含まれているため保存できません: %w", f.Enc, err)
 		}
-		data = b
-	} else {
-		data = []byte(text)
-		if f.BOM {
-			data = append(append([]byte{}, utf8BOM...), data...)
-		}
+		return data, nil
 	}
+	if f.BOM {
+		return append(append([]byte{}, utf8BOM...), text...), nil
+	}
+	return []byte(text), nil
+}
+
+func (f *File) write(data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
 		return err
 	}
@@ -218,6 +299,7 @@ func (f *File) Save() error {
 		return err
 	}
 	f.Exists = true
+	f.diskSum = sha256.Sum256(data)
 	return nil
 }
 

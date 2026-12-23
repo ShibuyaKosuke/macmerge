@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 )
 
 // openTest は 2 つのファイルを作り、ファイル比較ウィンドウを開いた状態にする。
@@ -174,5 +176,129 @@ func TestReloadAfterFileShrinks(t *testing.T) {
 	fc.reload()
 	if n := len(fc.result.Rows); n != 1 {
 		t.Errorf("行数 = %d, want 1", n)
+	}
+}
+
+// 比較中にほかのアプリが保存した内容を、確認なしで上書きしないこと
+func TestSaveDoesNotOverwriteExternalChange(t *testing.T) {
+	fc := openTest(t, "L\n", "R\n")
+	fc.copyCurrent(true)
+	writeFile(t, fc.rightPath, "theirs\n")
+	fc.saveAll()
+	wantFile(t, fc.rightPath, "theirs\n")
+	if !fc.rightDirty {
+		t.Error("保存していないのに未保存の印が消えた")
+	}
+}
+
+func writeFile(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pressDialog は、表示中のダイアログのボタンを押す。
+func pressDialog(t *testing.T, win fyne.Window, label string) {
+	t.Helper()
+	top := win.Canvas().Overlays().Top()
+	if top == nil {
+		t.Fatalf("ダイアログが出ていない（%q を押せない）", label)
+	}
+	for _, o := range test.LaidOutObjects(top) {
+		if b, ok := o.(*widget.Button); ok && b.Text == label {
+			test.Tap(b)
+			return
+		}
+	}
+	t.Fatalf("ボタン %q が見つからない", label)
+}
+
+// openConflict は、右へコピーしたあとに右のファイルが外で変更され、保存しようとした状態を作る。
+func openConflict(t *testing.T) *fileCompare {
+	t.Helper()
+	fc := openTest(t, "same\nL\n", "same\nR\n")
+	fc.copyCurrent(true)
+	writeFile(t, fc.rightPath, "theirs 1\ntheirs 2\ntheirs 3\n")
+	fc.saveAll()
+	return fc
+}
+
+func TestConflictCancel(t *testing.T) {
+	fc := openConflict(t)
+	pressDialog(t, fc.win, "キャンセル")
+	wantFile(t, fc.rightPath, "theirs 1\ntheirs 2\ntheirs 3\n")
+	if !fc.rightDirty || fc.right.Lines[1] != "L" {
+		t.Error("画面の変更が残っていない")
+	}
+	fc.saveAll() // もう一度保存すれば、また確認が出る
+	pressDialog(t, fc.win, "キャンセル")
+}
+
+func TestConflictOverwrite(t *testing.T) {
+	fc := openConflict(t)
+	pressDialog(t, fc.win, "上書き保存")
+	wantFile(t, fc.rightPath, "same\nL\n")
+	if fc.dirty() {
+		t.Error("保存したのに未保存の印が残っている")
+	}
+}
+
+func TestConflictLoadThenUndo(t *testing.T) {
+	fc := openConflict(t)
+	pressDialog(t, fc.win, "変更後の内容を読み込む")
+	if got := strings.Join(fc.right.Lines, ","); got != "theirs 1,theirs 2,theirs 3" || fc.rightDirty {
+		t.Fatalf("lines=%s dirty=%v", got, fc.rightDirty)
+	}
+	fc.undoLast()
+	if got := strings.Join(fc.right.Lines, ","); got != "same,L" || !fc.rightDirty {
+		t.Fatalf("元に戻したあと: lines=%s dirty=%v", got, fc.rightDirty)
+	}
+	fc.saveAll() // 読み込んだ内容を見たあとなので、確認なしで保存できる
+	wantFile(t, fc.rightPath, "same\nL\n")
+}
+
+// 読み込み直しても、反対側の未保存の変更は消えないこと
+func TestConflictLoadKeepsOtherSide(t *testing.T) {
+	fc := openTest(t, "1\nsame\n2\n", "a\nsame\nb\n")
+	fc.copyBlock(0, true)
+	fc.copyBlock(0, false)
+	writeFile(t, fc.rightPath, "theirs\n")
+	fc.save(false)
+	pressDialog(t, fc.win, "変更後の内容を読み込む")
+	if got := strings.Join(fc.left.Lines, ","); got != "1,same,b" || !fc.leftDirty {
+		t.Errorf("左: lines=%s dirty=%v", got, fc.leftDirty)
+	}
+}
+
+// 変更後のファイルがテキストとして読めないときは、画面の内容を残すこと
+func TestConflictLoadUnreadable(t *testing.T) {
+	fc := openTest(t, "L\n", "R\n")
+	fc.copyCurrent(true)
+	writeFile(t, fc.rightPath, binB)
+	fc.saveAll()
+	pressDialog(t, fc.win, "変更後の内容を読み込む")
+	if fc.right.Lines[0] != "L" || !fc.rightDirty {
+		t.Error("画面の変更が失われた")
+	}
+	wantFile(t, fc.rightPath, binB)
+}
+
+func TestConflictSaveCopy(t *testing.T) {
+	fc := openConflict(t)
+	pressDialog(t, fc.win, "別ファイルに保存")
+	wantFile(t, fc.rightPath, "theirs 1\ntheirs 2\ntheirs 3\n")
+	wantFile(t, fc.rightPath+"-macmerge-1", "same\nL\n")
+	if !fc.rightDirty {
+		t.Error("元のファイルには保存していないのに、未保存の印が消えた")
+	}
+}
+
+// ⌘S を続けて押しても、確認が重ならないこと
+func TestConflictAskedOnce(t *testing.T) {
+	fc := openConflict(t)
+	fc.saveAll()
+	if n := len(fc.win.Canvas().Overlays().List()); n != 1 {
+		t.Errorf("ダイアログの数 = %d, want 1", n)
 	}
 }

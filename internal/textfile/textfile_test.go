@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func writeTemp(t *testing.T, data []byte) string {
@@ -113,5 +114,131 @@ func TestMissingFileCanBeCreated(t *testing.T) {
 	}
 	if got := mustRead(t, path); string(got) != "a\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// 読み込んだあとにほかのアプリが変更したファイルを、黙って上書きしないこと
+func TestSaveRefusesWhenChangedOnDisk(t *testing.T) {
+	path := writeTemp(t, []byte("old\n"))
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Lines = []string{"mine"}
+	if err := os.WriteFile(path, []byte("theirs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(); !errors.Is(err, ErrChangedOnDisk) {
+		t.Errorf("Save のエラー = %v, want ErrChangedOnDisk", err)
+	}
+	if got := mustRead(t, path); string(got) != "theirs\n" {
+		t.Fatalf("ほかのアプリの内容が消えた: %q", got)
+	}
+}
+
+// 開いたときに無かったファイルが、あとから作られていた場合も同じ
+func TestSaveRefusesWhenCreatedOnDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new.txt")
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Lines = []string{"mine"}
+	if err := os.WriteFile(path, []byte("theirs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(); !errors.Is(err, ErrChangedOnDisk) {
+		t.Errorf("Save のエラー = %v, want ErrChangedOnDisk", err)
+	}
+	if got := mustRead(t, path); string(got) != "theirs\n" {
+		t.Fatalf("ほかのアプリの内容が消えた: %q", got)
+	}
+}
+
+// 確認が要らない場合は、そのまま保存できること
+func TestSaveWithoutConflict(t *testing.T) {
+	cases := map[string]func(path string) error{
+		"変更なし":       func(string) error { return nil },
+		"日時だけ変わった":   func(p string) error { return os.Chtimes(p, time.Unix(1, 0), time.Unix(1, 0)) },
+		"保存する内容と同じ":  func(p string) error { return os.WriteFile(p, []byte("mine\n"), 0o644) },
+		"ファイルが消えていた": os.Remove,
+	}
+	for name, external := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := writeTemp(t, []byte("old\n"))
+			f, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Lines = []string{"mine"}
+			if err := external(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Save(); err != nil {
+				t.Fatal(err)
+			}
+			// 自分の保存を、ほかのアプリの変更と取り違えないこと
+			f.Lines = []string{"mine 2"}
+			if err := f.Save(); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustRead(t, path); string(got) != "mine 2\n" {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
+}
+
+func TestOverwriteThenSave(t *testing.T) {
+	path := writeTemp(t, []byte("old\n"))
+	f, _ := Load(path)
+	f.Lines = []string{"mine"}
+	if err := os.WriteFile(path, []byte("theirs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, path); string(got) != "mine\n" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSaveCopyNeverOverwrites(t *testing.T) {
+	for name, wants := range map[string][2]string{
+		"a.txt":   {"a-macmerge-1.txt", "a-macmerge-2.txt"},
+		"noext":   {"noext-macmerge-1", "noext-macmerge-2"},
+		".hidden": {".hidden-macmerge-1", ".hidden-macmerge-2"},
+	} {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte("old\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Lines = []string{"mine"}
+		for _, want := range wants {
+			got, err := f.SaveCopy()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Base(got) != want {
+				t.Errorf("名前 = %s, want %s", filepath.Base(got), want)
+			}
+			if data := mustRead(t, got); string(data) != "mine\r\n" {
+				t.Errorf("%s = %q", want, data)
+			}
+			if info, _ := os.Stat(got); info.Mode().Perm() != 0o600 {
+				t.Errorf("%s の権限 = %v, want 0600", want, info.Mode().Perm())
+			}
+		}
+		if data := mustRead(t, path); string(data) != "old\r\n" {
+			t.Errorf("元のファイルが変わった: %q", data)
+		}
 	}
 }
