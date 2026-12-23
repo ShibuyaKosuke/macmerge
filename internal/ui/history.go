@@ -52,19 +52,23 @@ func (fc *fileCompare) edit(r edit.Replacement, k changeKind) {
 	fc.change(fc.caret.left, r.Start, r.End, r.Lines, caretAt(fc.caret.left, r.Caret), k)
 }
 
-// change は片側の行 [start, end) を lines に置き換え、「元に戻す」に積む。内容の変更は必ずここを通す。
+// change は片側の行 [start, end) を lines に置き換え、「元に戻す」に積む。内容の変更は必ずここか changeChunk を通す。
 func (fc *fileCompare) change(left bool, start, end int, lines []string, after caret, k changeKind) {
+	fc.changeChunk(left, start, end, textfile.Chunk{Lines: slices.Clone(lines)}, after, k)
+}
+
+// changeChunk は change と同じで、行ごとの改行コードも指定できる。
+func (fc *fileCompare) changeChunk(left bool, start, end int, to textfile.Chunk, after caret, k changeKind) {
 	f := fc.file(left)
-	lines = slices.Clone(lines)
 	c := change{
-		left: left, start: start, new: textfile.Chunk{Lines: lines},
-		old:   f.Replace(start, end, textfile.Chunk{Lines: lines}),
+		left: left, start: start, new: to,
+		old:   f.Replace(start, end, to),
 		oldNL: f.TrailingNewline, newNL: f.TrailingNewline,
 		oldRev: fc.side(left).rev, newRev: fc.newRev(),
 		before: fc.caret, after: after, kind: k, at: time.Now(),
 	}
 	fc.push(c)
-	fc.updateDiff(left, diff.Range{Start: start, End: end}, len(lines))
+	fc.updateDiff(left, diff.Range{Start: start, End: end}, len(to.Lines))
 	fc.setCaret(after)
 }
 
