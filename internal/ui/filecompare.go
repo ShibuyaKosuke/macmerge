@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -12,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/ShibuyaKosuke/macmerge/internal/diff"
+	"github.com/ShibuyaKosuke/macmerge/internal/folder"
 	"github.com/ShibuyaKosuke/macmerge/internal/textfile"
 )
 
@@ -30,6 +32,7 @@ type fileCompare struct {
 	current, selected     int // 現在の差異ブロック・選択行（無いとき -1）
 	leftDirty, rightDirty bool
 	undo                  []snapshot
+	unreadable            string // 読み込めず比較できないときの説明（比較できるときは空）
 
 	list             *widget.List
 	overview         *overviewBar
@@ -38,6 +41,7 @@ type fileCompare struct {
 	headL, headR     *widget.Label
 	saveL, saveR     *widget.Button
 	undoBtn          *widget.Button
+	mergeBtns        []*widget.Button // コピー操作のボタン
 }
 
 // ShowFileCompare はファイル比較ウィンドウを開く。
@@ -74,14 +78,17 @@ func (fc *fileCompare) build() {
 	fc.undoBtn = widget.NewButtonWithIcon("元に戻す", theme.ContentUndoIcon(), fc.undoLast)
 	ws := widget.NewCheck("空白を無視", func(b bool) { fc.opts.IgnoreWhitespace = b; fc.recompute(); fc.refreshAll() })
 	cs := widget.NewCheck("大文字/小文字を無視", func(b bool) { fc.opts.IgnoreCase = b; fc.recompute(); fc.refreshAll() })
-	toolbar := container.NewHBox(
-		widget.NewButtonWithIcon("前の差異", theme.MoveUpIcon(), fc.prev),
-		widget.NewButtonWithIcon("次の差異", theme.MoveDownIcon(), fc.next),
-		widget.NewSeparator(),
+	fc.mergeBtns = []*widget.Button{
 		widget.NewButtonWithIcon("右へ", theme.NavigateNextIcon(), func() { fc.copyCurrent(true) }),
 		widget.NewButtonWithIcon("左へ", theme.NavigateBackIcon(), func() { fc.copyCurrent(false) }),
 		widget.NewButton("すべて右へ", func() { fc.copyAll(true) }),
 		widget.NewButton("すべて左へ", func() { fc.copyAll(false) }),
+	}
+	toolbar := container.NewHBox(
+		widget.NewButtonWithIcon("前の差異", theme.MoveUpIcon(), fc.prev),
+		widget.NewButtonWithIcon("次の差異", theme.MoveDownIcon(), fc.next),
+		widget.NewSeparator(),
+		fc.mergeBtns[0], fc.mergeBtns[1], fc.mergeBtns[2], fc.mergeBtns[3],
 		fc.undoBtn,
 		widget.NewSeparator(),
 		ws, cs,
@@ -149,26 +156,55 @@ func (fc *fileCompare) confirmReload() {
 }
 
 func (fc *fileCompare) reload() {
-	var err error
-	if fc.left, err = textfile.Load(fc.leftPath); err != nil {
-		dialog.ShowError(err, fc.win)
+	var lerr, rerr error
+	if fc.left, lerr = textfile.Load(fc.leftPath); lerr != nil {
+		dialog.ShowError(lerr, fc.win)
 	}
-	if fc.right, err = textfile.Load(fc.rightPath); err != nil {
-		dialog.ShowError(err, fc.win)
+	if fc.right, rerr = textfile.Load(fc.rightPath); rerr != nil {
+		dialog.ShowError(rerr, fc.win)
 	}
+	fc.unreadable = fc.describeUnreadable(lerr, rerr)
 	fc.leftDirty, fc.rightDirty = false, false
 	fc.undo = nil
 	fc.current, fc.selected = -1, -1
+	fc.recompute() // UnselectAll はリストを描き直すので、先に行の対応を作り直す
 	fc.list.UnselectAll()
-	fc.recompute()
 	fc.refreshAll()
 	if len(fc.result.Blocks) > 0 {
 		fc.goTo(0)
 	}
 }
 
+// describeUnreadable は左右どちらかを読み込めなかったときに、画面下に出す説明を返す。
+func (fc *fileCompare) describeUnreadable(lerr, rerr error) string {
+	if lerr == nil && rerr == nil {
+		return ""
+	}
+	for _, err := range []error{lerr, rerr} {
+		if err != nil && !errors.Is(err, textfile.ErrBinary) {
+			return "読み込めないファイルがあるため、比較できません"
+		}
+	}
+	const msg = "バイナリファイルのため、行単位の比較とコピーはできません"
+	switch {
+	case !fc.left.Exists || !fc.right.Exists:
+		return msg // フォルダ比較の「片側のみ」
+	case folder.SameContents(fc.leftPath, fc.rightPath):
+		return msg + "（内容は同一です）"
+	default:
+		return msg + "（内容は異なります）"
+	}
+}
+
+// editable は左右とも正しく読み込めていて、コピーや保存をしてよいかを返す。
+func (fc *fileCompare) editable() bool { return fc.left.Loaded() && fc.right.Loaded() }
+
 func (fc *fileCompare) recompute() {
-	fc.result = diff.Compute(fc.left.Lines, fc.right.Lines, fc.opts)
+	if fc.editable() {
+		fc.result = diff.Compute(fc.left.Lines, fc.right.Lines, fc.opts)
+	} else {
+		fc.result = diff.Result{} // 空行どうしの比較として「差異なし」にしない
+	}
 	if fc.current >= len(fc.result.Blocks) {
 		fc.current = len(fc.result.Blocks) - 1
 	}
@@ -202,6 +238,9 @@ func (fc *fileCompare) updateHeader() {
 		if dirty {
 			mark = "● "
 		}
+		if !f.Loaded() {
+			return f.Path + "（テキストとして読み込めません）"
+		}
 		if !f.Exists {
 			return mark + f.Path + "（新規）"
 		}
@@ -212,6 +251,9 @@ func (fc *fileCompare) updateHeader() {
 	setEnabled(fc.saveL, fc.leftDirty)
 	setEnabled(fc.saveR, fc.rightDirty)
 	setEnabled(fc.undoBtn, len(fc.undo) > 0)
+	for _, b := range fc.mergeBtns {
+		setEnabled(b, fc.editable())
+	}
 }
 
 func setEnabled(b *widget.Button, on bool) {
@@ -225,6 +267,8 @@ func setEnabled(b *widget.Button, on bool) {
 func (fc *fileCompare) updateStatus() {
 	n := len(fc.result.Blocks)
 	switch {
+	case fc.unreadable != "":
+		fc.status.SetText(fc.unreadable)
 	case n == 0:
 		fc.status.SetText("✓ 差異はありません")
 	case fc.current < 0:
@@ -407,6 +451,9 @@ func (fc *fileCompare) copyBlock(b int, toRight bool) {
 }
 
 func (fc *fileCompare) copyAll(toRight bool) {
+	if !fc.editable() {
+		return
+	}
 	fc.pushUndo()
 	if toRight {
 		fc.right.Lines = append([]string(nil), fc.left.Lines...)
@@ -416,8 +463,8 @@ func (fc *fileCompare) copyAll(toRight bool) {
 		fc.leftDirty = true
 	}
 	fc.current, fc.selected = -1, -1
+	fc.recompute() // UnselectAll はリストを描き直すので、先に行の対応を作り直す
 	fc.list.UnselectAll()
-	fc.recompute()
 	fc.refreshAll()
 }
 
@@ -432,10 +479,17 @@ func (fc *fileCompare) save(left bool) {
 		dialog.ShowError(err, fc.win)
 		return
 	}
+	// 保存した側は、履歴のどの時点に戻してもファイルと違う内容になるので、未保存として扱う
 	if left {
 		fc.leftDirty = false
+		for i := range fc.undo {
+			fc.undo[i].leftDirty = true
+		}
 	} else {
 		fc.rightDirty = false
+		for i := range fc.undo {
+			fc.undo[i].rightDirty = true
+		}
 	}
 	fc.updateHeader()
 }

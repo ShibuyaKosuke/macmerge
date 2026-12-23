@@ -51,6 +51,10 @@ func (e Encoding) codec() encoding.Encoding {
 // ErrBinary はバイナリファイルを読もうとしたときのエラー。
 var ErrBinary = errors.New("バイナリファイルのため、テキスト比較できません")
 
+// ErrNotLoaded は読み込めなかったファイルを保存しようとしたときのエラー。
+// 中身が分からないまま上書きすると元のデータが失われるため、保存は必ず断る。
+var ErrNotLoaded = errors.New("読み込めなかったファイルのため、保存できません")
+
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // File は読み込んだテキストファイル。
@@ -62,7 +66,12 @@ type File struct {
 	BOM             bool // UTF-8 の BOM 付きか
 	CRLF            bool
 	TrailingNewline bool
+
+	loadFailed bool // 読み込みに失敗し、Lines が実際の中身を表していない
 }
+
+// Loaded は中身を正しく読み込めたか（編集・保存してよいか）を返す。
+func (f *File) Loaded() bool { return !f.loadFailed }
 
 // LineEnding は改行コードの表示名。
 func (f *File) LineEnding() string {
@@ -73,6 +82,7 @@ func (f *File) LineEnding() string {
 }
 
 // Load はファイルを読み込む。存在しないパスは空のファイルとして扱う（フォルダ比較の「片側のみ」用）。
+// エラーのときも File を返すが、Loaded は false で、保存はできない。
 func Load(path string) (*File, error) {
 	f := &File{Path: path, TrailingNewline: true}
 	data, err := os.ReadFile(path)
@@ -80,12 +90,14 @@ func Load(path string) (*File, error) {
 		return f, nil
 	}
 	if err != nil {
+		f.loadFailed = true
 		return f, err
 	}
 	f.Exists = true
 
 	text, enc, bom, err := decode(data)
 	if err != nil {
+		f.loadFailed = true
 		return f, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	f.Enc, f.BOM = enc, bom
@@ -108,11 +120,9 @@ func Load(path string) (*File, error) {
 func decode(data []byte) (string, Encoding, bool, error) {
 	switch {
 	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}):
-		s, err := UTF16LE.codec().NewDecoder().Bytes(data)
-		return string(s), UTF16LE, false, err
+		return decodeUTF16(data, UTF16LE)
 	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
-		s, err := UTF16BE.codec().NewDecoder().Bytes(data)
-		return string(s), UTF16BE, false, err
+		return decodeUTF16(data, UTF16BE)
 	}
 
 	head := data
@@ -144,6 +154,20 @@ func decode(data []byte) (string, Encoding, bool, error) {
 	return string(s), Latin1, false, err
 }
 
+// decodeUTF16 は UTF-16 として読む。不正なデータは別の文字に置き換わってしまい、
+// 保存すると中身が変わるので、元のバイト列に戻せないものはバイナリとして扱う。
+func decodeUTF16(data []byte, enc Encoding) (string, Encoding, bool, error) {
+	s, err := enc.codec().NewDecoder().Bytes(data)
+	if err != nil {
+		return "", enc, false, err
+	}
+	back, err := enc.codec().NewEncoder().Bytes(s)
+	if err != nil || !bytes.Equal(back, data) {
+		return "", enc, false, ErrBinary
+	}
+	return string(s), enc, false, nil
+}
+
 // Serialize は保存用の文字列を作る（文字コード変換前）。
 func (f *File) Serialize() string {
 	if len(f.Lines) == 0 {
@@ -162,6 +186,9 @@ func (f *File) Serialize() string {
 
 // Save は元の文字コード・改行コードで保存する。
 func (f *File) Save() error {
+	if f.loadFailed {
+		return fmt.Errorf("%s: %w", filepath.Base(f.Path), ErrNotLoaded)
+	}
 	text := f.Serialize()
 	var data []byte
 	if c := f.Enc.codec(); c != nil {
