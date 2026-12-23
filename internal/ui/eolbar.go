@@ -46,18 +46,11 @@ func (b *eolBar) sync() {
 	if b.fc.editable() {
 		b.diff = textfile.CompareEOL(b.fc.left, b.fc.right, b.fc.result.Rows)
 	}
-	shown := b.box.Visible()
 	if b.diff.Any() {
 		b.label.SetText(b.message())
 		setVisible(b.nextBtn, b.diff.PerLine())
 	}
-	setVisible(b.box, b.diff.Any())
-	// ウィンドウを開く前は、一覧がまだ最小の大きさで、縮める余地が無い。開くときに並ぶので何もしない
-	list := b.fc.list
-	if shown != b.diff.Any() && list.Size().Height > list.MinSize().Height+b.box.MinSize().Height {
-		b.fc.win.Content().Refresh() // この 1 行の分だけ、一覧の位置を変える
-		list.scrollToCaret()
-	}
+	b.fc.showNotice(b.box, b.diff.Any())
 }
 
 func setVisible(o fyne.CanvasObject, on bool) {

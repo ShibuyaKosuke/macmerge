@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -186,5 +187,62 @@ func TestLineEndings(t *testing.T) {
 		if code != ExitDiff || dir.Items[0].Status != "different" || !reflect.DeepEqual(dir.Items[0].LineEndings, c.want) {
 			t.Errorf("%s（フォルダ）: code=%d %+v", c.name, code, dir.Items[0])
 		}
+	}
+}
+
+// 文字コードや BOM だけが違うときも終了コードは 1 のままで、何が違うかが encodings で分かること
+func TestEncodings(t *testing.T) {
+	const sjis = "\x93\xfa\x96\x7b\x8c\xea\n" // 日本語
+	utf8, bom := EncodingInfo{"UTF-8", false}, EncodingInfo{"UTF-8", true}
+	cases := []struct {
+		name, left, right string
+		want              *Encodings
+	}{
+		{"文字コード", "日本語\n", sjis, &Encodings{utf8, EncodingInfo{"Shift_JIS", false}}},
+		{"BOM", "\xef\xbb\xbfa\n", "a\n", &Encodings{bom, utf8}},
+		{"UTF-16", "a\n", "\xff\xfea\x00\n\x00", &Encodings{utf8, EncodingInfo{"UTF-16LE", true}}},
+		{"文字だけ違う", "a\n", "b\n", nil},
+	}
+	for _, c := range cases {
+		l, r := t.TempDir(), t.TempDir()
+		write(t, filepath.Join(l, "f"), c.left)
+		write(t, filepath.Join(r, "f"), c.right)
+
+		code, out, _ := run(t, "--json", filepath.Join(l, "f"), filepath.Join(r, "f"))
+		var file FileReport
+		if err := json.Unmarshal([]byte(out), &file); err != nil {
+			t.Fatal(err)
+		}
+		if code != ExitDiff || file.Identical || !reflect.DeepEqual(file.Encodings, c.want) {
+			t.Errorf("%s: code=%d %+v", c.name, code, file.Encodings)
+		}
+		if strings.Contains(out, "encodings") != (c.want != nil) || strings.Contains(out, "lineEndings") {
+			t.Errorf("%s: %s", c.name, out)
+		}
+
+		code, out, _ = run(t, "--json", "--hunks", l, r)
+		var dir DirReport
+		if err := json.Unmarshal([]byte(out), &dir); err != nil {
+			t.Fatal(err)
+		}
+		if code != ExitDiff || dir.Items[0].Status != "different" || !reflect.DeepEqual(dir.Items[0].Encodings, c.want) {
+			t.Errorf("%s（フォルダ）: code=%d %+v", c.name, code, dir.Items[0])
+		}
+	}
+}
+
+// 両側がフォルダへのリンクのとき、「差異なし」で終わらないこと
+func TestLinkedDirs(t *testing.T) {
+	l, r := setup(t)
+	dir := t.TempDir()
+	ll, lr := filepath.Join(dir, "l"), filepath.Join(dir, "r")
+	if err := errors.Join(os.Symlink(l, ll), os.Symlink(r, lr)); err != nil {
+		t.Skip(err)
+	}
+	_, want, _ := run(t, "--json", l, r)
+	code, got, _ := run(t, "--json", ll, lr)
+	got = strings.NewReplacer(ll, l, lr, r).Replace(got)
+	if code != ExitDiff || got != want {
+		t.Errorf("code=%d\n%s\nwant\n%s", code, got, want)
 	}
 }

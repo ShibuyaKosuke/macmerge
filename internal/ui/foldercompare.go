@@ -48,6 +48,7 @@ func ShowFolderCompare(a fyne.App, left, right string) {
 	fv.win.Resize(fyne.NewSize(1100, 700))
 	fv.win.Show()
 	fv.rescan()
+	redrawSoon(fv.win.Content()) // すぐに終わった比較の結果が、空の一覧のまま残らないようにする
 }
 
 // cellLabel はマウスの操作を表に伝えるラベル。クリックで選択、ダブルクリックで比較を開く。

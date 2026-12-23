@@ -80,6 +80,18 @@ type EOLInfo struct {
 	FinalNewline bool `json:"finalNewline"`
 }
 
+// Encodings は左右の文字コードの違い。違いがあるときだけ出力する。
+type Encodings struct {
+	Left  EncodingInfo `json:"left"`
+	Right EncodingInfo `json:"right"`
+}
+
+// EncodingInfo は片側の文字コードと、先頭に BOM があるか。
+type EncodingInfo struct {
+	Name string `json:"name"`
+	BOM  bool   `json:"bom"`
+}
+
 // Item はディレクトリ比較の 1 ファイル分。
 type Item struct {
 	Path   string    `json:"path"`
@@ -90,6 +102,7 @@ type Item struct {
 	Hunks  []Hunk    `json:"hunks,omitempty"`
 	Error  string    `json:"error,omitempty"`
 
+	Encodings   *Encodings   `json:"encodings,omitempty"`
 	LineEndings *LineEndings `json:"lineEndings,omitempty"`
 }
 
@@ -123,6 +136,7 @@ type FileReport struct {
 	Hunks     []Hunk    `json:"hunks"`
 	Error     string    `json:"error,omitempty"`
 
+	Encodings   *Encodings   `json:"encodings,omitempty"`
 	LineEndings *LineEndings `json:"lineEndings,omitempty"`
 }
 
@@ -262,8 +276,8 @@ func CompareDirs(left, right string, opt Options) DirReport {
 		}
 		if opt.Hunks && it.Status == folder.Different {
 			rel := filepath.FromSlash(it.Rel)
-			hunks, eol, binary, err := fileHunks(filepath.Join(left, rel), filepath.Join(right, rel))
-			item.Hunks, item.LineEndings, item.Binary = hunks, eol, binary
+			d, err := compareText(filepath.Join(left, rel), filepath.Join(right, rel))
+			item.Hunks, item.Encodings, item.LineEndings, item.Binary = d.hunks, d.enc, d.eol, d.binary
 			if err != nil {
 				item.Error = err.Error()
 			}
@@ -282,10 +296,10 @@ func CompareFiles(left, right string) FileReport {
 	if rep.Identical {
 		return rep
 	}
-	hunks, eol, binary, err := fileHunks(left, right)
-	rep.LineEndings, rep.Binary = eol, binary
-	if hunks != nil {
-		rep.Hunks = hunks
+	d, err := compareText(left, right)
+	rep.Encodings, rep.LineEndings, rep.Binary = d.enc, d.eol, d.binary
+	if d.hunks != nil {
+		rep.Hunks = d.hunks
 	}
 	if err != nil {
 		rep.Error = err.Error()
@@ -301,24 +315,42 @@ func fileInfo(path string) *FileInfo {
 	return &FileInfo{Size: st.Size(), Modified: st.ModTime()}
 }
 
-func fileHunks(left, right string) ([]Hunk, *LineEndings, bool, error) {
+// textDiff は、違うファイル 2 つをテキストとして比べた結果。
+type textDiff struct {
+	hunks  []Hunk
+	enc    *Encodings
+	eol    *LineEndings
+	binary bool
+}
+
+func compareText(left, right string) (textDiff, error) {
 	if isBinary(left) || isBinary(right) {
-		return nil, nil, true, nil
+		return textDiff{binary: true}, nil
 	}
 	a, err := textfile.Load(left)
 	if err != nil {
-		return nil, nil, false, err
+		return textDiff{}, err
 	}
 	b, err := textfile.Load(right)
 	if err != nil {
-		return nil, nil, false, err
+		return textDiff{}, err
 	}
 	res := diff.Compute(a.Lines, b.Lines, diff.Options{})
 	hunks := make([]Hunk, 0, len(res.Blocks))
 	for _, blk := range res.Blocks {
 		hunks = append(hunks, Hunk{Left: side(a.Lines, blk.Left), Right: side(b.Lines, blk.Right)})
 	}
-	return hunks, lineEndings(a, b, res.Rows), false, nil
+	return textDiff{hunks: hunks, enc: encodings(a, b), eol: lineEndings(a, b, res.Rows)}, nil
+}
+
+func encodings(a, b *textfile.File) *Encodings {
+	if !textfile.CompareEncoding(a, b).Any() {
+		return nil
+	}
+	return &Encodings{
+		Left:  EncodingInfo{a.Enc.String(), a.HasBOM()},
+		Right: EncodingInfo{b.Enc.String(), b.HasBOM()},
+	}
 }
 
 func lineEndings(a, b *textfile.File, rows []diff.Row) *LineEndings {

@@ -63,8 +63,13 @@ type entry struct {
 }
 
 // listFiles はルート以下の通常ファイルを列挙する（隠しファイル・隠しフォルダは除外）。
+// ルート自体はシンボリックリンクでもよいが、その中にあるリンクはたどらない（循環するものがあるため）。
 func listFiles(root string) map[string]entry {
 	out := map[string]entry{}
+	// WalkDir は、ルートがシンボリックリンクだと中をたどらないので、リンク先を調べる
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -43,6 +44,7 @@ type fileCompare struct {
 
 	list             *editor
 	find             *findBar
+	enc              *encBar
 	eol              *eolBar
 	overview         *overviewBar
 	detailL, detailR *widget.RichText
@@ -63,12 +65,7 @@ func ShowFileCompare(a fyne.App, leftPath, rightPath string) {
 	fc.win.Resize(fyne.NewSize(1200, 800))
 	fc.win.Show()
 	fc.win.Canvas().Focus(fc.list) // すぐに入力できるようにする
-	// ウィンドウが出る途中の描画は捨てられることがあるので、カーソルが見えるようにもう一度描く
-	fyne.NewAnimation(200*time.Millisecond, func(done float32) {
-		if done == 1 {
-			fc.list.Refresh()
-		}
-	}).Start()
+	redrawSoon(fc.list)            // カーソルが見えるようにする
 }
 
 func (fc *fileCompare) build() {
@@ -85,6 +82,7 @@ func (fc *fileCompare) build() {
 		}
 	}
 
+	fc.enc = newEncBar(fc)
 	fc.eol = newEOLBar(fc, do)
 
 	// ヘッダー（左右のパス・文字コード・保存ボタン）
@@ -131,7 +129,7 @@ func (fc *fileCompare) build() {
 	fc.status = widget.NewLabel("")
 
 	fc.win.SetContent(container.NewBorder(
-		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.eol.box, fc.find.box),
+		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.enc.box, fc.eol.box, fc.find.box),
 		container.NewVBox(widget.NewSeparator(), detail, widget.NewSeparator(), fc.status),
 		nil, fc.overview,
 		fc.list,
@@ -427,6 +425,7 @@ func (fc *fileCompare) texts(r diff.Row) (lt string, lok bool, rt string, rok bo
 
 func (fc *fileCompare) refreshAll() {
 	fc.syncDirty()
+	fc.enc.sync()
 	fc.eol.sync() // 行末の印は、この結果をもとに描く
 	fc.list.Refresh()
 	fc.overview.Refresh()
@@ -448,7 +447,7 @@ func (fc *fileCompare) updateHeader() {
 		if !f.Exists {
 			return mark + f.Path + "（新規）"
 		}
-		return fmt.Sprintf("%s%s  [%s · %s]", mark, f.Path, f.Enc, f.LineEnding())
+		return fmt.Sprintf("%s%s  [%s · %s]", mark, f.Path, f.Format(), f.LineEnding())
 	}
 	fc.headL.SetText(head(fc.left, fc.leftDirty))
 	fc.headR.SetText(head(fc.right, fc.rightDirty))
@@ -470,12 +469,12 @@ func setEnabled(b *widget.Button, on bool) {
 }
 
 func (fc *fileCompare) updateStatus() {
-	n := len(fc.result.Blocks)
+	n, others := len(fc.result.Blocks), fc.otherDiffs()
 	switch {
 	case fc.unreadable != "":
 		fc.status.SetText(fc.unreadable)
-	case n == 0 && fc.eol.diff.Any():
-		fc.status.SetText("文字の差異はありません（改行に違いがあります）")
+	case n == 0 && len(others) > 0:
+		fc.status.SetText(fmt.Sprintf("文字の差異はありません（%sに違いがあります）", strings.Join(others, "と")))
 	case n == 0:
 		fc.status.SetText("✓ 差異はありません")
 	case fc.current < 0:
@@ -483,6 +482,21 @@ func (fc *fileCompare) updateStatus() {
 	default:
 		fc.status.SetText(fmt.Sprintf("差異 %d / %d", fc.current+1, n))
 	}
+}
+
+// otherDiffs は、差異に数えない違いの種類を返す。
+func (fc *fileCompare) otherDiffs() []string {
+	var kinds []string
+	if fc.enc.diff.Encoding {
+		kinds = append(kinds, "文字コード")
+	}
+	if fc.enc.diff.BOM {
+		kinds = append(kinds, "BOM")
+	}
+	if fc.eol.diff.Any() {
+		kinds = append(kinds, "改行")
+	}
+	return kinds
 }
 
 func (fc *fileCompare) detailRow() (diff.Row, bool) {
