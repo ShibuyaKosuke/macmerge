@@ -6,10 +6,12 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/ShibuyaKosuke/macmerge/internal/diff"
+	"github.com/ShibuyaKosuke/macmerge/internal/edit"
 )
 
 const gutterWidth float32 = 60
@@ -20,16 +22,25 @@ type rowWidget struct {
 	widget.BaseWidget
 	fc      *fileCompare
 	row     int
-	toRight *widget.Button
-	toLeft  *widget.Button
+	toRight *gutterButton
+	toLeft  *gutterButton
 }
+
+// gutterButton は中央のマージボタン。文字の上とは違い、マウスカーソルを矢印のままにする。
+type gutterButton struct{ widget.Button }
+
+func newGutterButton(icon fyne.Resource, f func()) *gutterButton {
+	b := &gutterButton{widget.Button{Icon: icon, Importance: widget.LowImportance, OnTapped: f}}
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (*gutterButton) Cursor() desktop.Cursor { return desktop.DefaultCursor }
 
 func newRowWidget(fc *fileCompare) *rowWidget {
 	r := &rowWidget{fc: fc, row: -1}
-	r.toRight = widget.NewButtonWithIcon("", theme.NavigateNextIcon(), func() { r.copy(true) })
-	r.toLeft = widget.NewButtonWithIcon("", theme.NavigateBackIcon(), func() { r.copy(false) })
-	r.toRight.Importance = widget.LowImportance
-	r.toLeft.Importance = widget.LowImportance
+	r.toRight = newGutterButton(theme.NavigateNextIcon(), func() { r.copy(true) })
+	r.toLeft = newGutterButton(theme.NavigateBackIcon(), func() { r.copy(false) })
 	r.ExtendBaseWidget(r)
 	return r
 }
@@ -41,15 +52,29 @@ func (r *rowWidget) setRow(id int) {
 
 func (r *rowWidget) copy(toRight bool) {
 	if r.row >= 0 && r.row < len(r.fc.result.Rows) {
-		r.fc.copyBlock(r.fc.result.Rows[r.row].Block, toRight)
+		r.fc.list.commitComposing()
+		if r.row < len(r.fc.result.Rows) {
+			r.fc.copyBlock(r.fc.result.Rows[r.row].Block, toRight)
+		}
 	}
 }
 
+// マウス操作は、行をまたいで選択できるように、一覧のほうで処理する。
+func (r *rowWidget) MouseDown(ev *desktop.MouseEvent) { r.fc.list.mouseDown(ev) }
+func (r *rowWidget) MouseUp(*desktop.MouseEvent)      {}
+func (r *rowWidget) Dragged(ev *fyne.DragEvent)       { r.fc.list.dragged(ev) }
+func (r *rowWidget) DragEnd()                         {}
+func (r *rowWidget) Scrolled(ev *fyne.ScrollEvent)    { r.fc.list.scrolled(ev) }
+func (r *rowWidget) Cursor() desktop.Cursor           { return desktop.TextCursor }
+
 // 片側ペインの描画オブジェクト
 type sideObjs struct {
-	bg, hl         *canvas.Rectangle
-	num            *canvas.Text
-	pre, mid, post *canvas.Text
+	bg, hl *canvas.Rectangle
+	num    *canvas.Text
+	text   *canvas.Text
+	sel    *canvas.Rectangle // 選択範囲
+	under  *canvas.Rectangle // 変換中の文字列の下線
+	caret  *canvas.Rectangle
 }
 
 func newSide() sideObjs {
@@ -61,14 +86,17 @@ func newSide() sideObjs {
 	s := sideObjs{
 		bg:  canvas.NewRectangle(color.Transparent),
 		hl:  canvas.NewRectangle(colInline),
-		num: t(), pre: t(), mid: t(), post: t(),
+		num: t(), text: t(),
+		sel:   canvas.NewRectangle(color.Transparent),
+		under: canvas.NewRectangle(color.Transparent),
+		caret: canvas.NewRectangle(color.Transparent),
 	}
 	s.num.Alignment = fyne.TextAlignTrailing
 	return s
 }
 
 func (s *sideObjs) objects() []fyne.CanvasObject {
-	return []fyne.CanvasObject{s.bg, s.hl, s.num, s.pre, s.mid, s.post}
+	return []fyne.CanvasObject{s.bg, s.hl, s.sel, s.num, s.text, s.under, s.caret}
 }
 
 type rowRenderer struct {
@@ -101,7 +129,8 @@ func (rr *rowRenderer) Refresh() {
 func (rr *rowRenderer) Layout(size fyne.Size) {
 	fc := rr.w.fc
 	id := rr.w.row
-	if id < 0 || id >= len(fc.result.Rows) {
+	row, ok := fc.rowAt(id)
+	if !ok {
 		for _, o := range rr.objs {
 			o.Hide()
 		}
@@ -111,9 +140,7 @@ func (rr *rowRenderer) Layout(size fyne.Size) {
 		o.Show()
 	}
 
-	row := fc.result.Rows[id]
 	lt, lok, rt, rok := fc.texts(row)
-	lt, rt = expandTabs(lt), expandTabs(rt)
 	var hl, hr diff.Range
 	if row.Kind == diff.Changed {
 		hl, hr = diff.Inline(lt, rt)
@@ -121,13 +148,13 @@ func (rr *rowRenderer) Layout(size fyne.Size) {
 	isCur := row.Block >= 0 && row.Block == fc.current
 
 	pw := (size.Width - gutterWidth) / 2
-	rr.layoutSide(&rr.left, 0, pw, size.Height, row.Left, lt, lok, hl, background(row.Kind, lok, isCur))
-	rr.layoutSide(&rr.right, pw+gutterWidth, pw, size.Height, row.Right, rt, rok, hr, background(row.Kind, rok, isCur))
+	rr.layoutSide(&rr.left, true, 0, pw, size.Height, row.Left, lt, hl, background(row.Kind, lok, isCur))
+	rr.layoutSide(&rr.right, false, pw+gutterWidth, pw, size.Height, row.Right, rt, hr, background(row.Kind, rok, isCur))
 
 	// 差異ブロックの先頭行にだけマージボタンを出す
 	first := row.Block >= 0 && fc.result.Blocks[row.Block].Rows.Start == id
 	bw := (gutterWidth - 6) / 2
-	for i, b := range []*widget.Button{rr.w.toRight, rr.w.toLeft} {
+	for i, b := range []*gutterButton{rr.w.toRight, rr.w.toLeft} {
 		if !first {
 			b.Hide()
 			continue
@@ -152,62 +179,105 @@ func background(k diff.Kind, present, current bool) color.Color {
 	}
 }
 
-func (rr *rowRenderer) layoutSide(s *sideObjs, x, w, h float32, lineIdx int, text string, ok bool, hl diff.Range, bg color.Color) {
-	fg := themeColor(theme.ColorNameForeground)
+// numberWidth は、行番号とその右のすき間の幅。
+func numberWidth() float32 { return measure("000000").Width + 10 }
+
+func (rr *rowRenderer) layoutSide(s *sideObjs, left bool, x, w, h float32, line int, text string, hl diff.Range, bg color.Color) {
+	fc, e := rr.w.fc, rr.w.fc.list
+	present := line >= 0
 	s.bg.FillColor = bg
+	if rr.w.row == max(fc.selected, 0) && bg == color.Transparent && fc.editable() {
+		s.bg.FillColor = themeColor(theme.ColorNameHover) // カーソルのある行
+	}
 	s.bg.Move(fyne.NewPos(x, 0))
 	s.bg.Resize(fyne.NewSize(w, h))
 
 	textH := measure("M").Height
 	y := (h - textH) / 2
-	numW := measure("000000").Width
 
 	s.num.Color = themeColor(theme.ColorNamePlaceHolder)
+	s.num.TextSize = textSize()
 	s.num.Text = ""
-	if ok {
-		s.num.Text = strconv.Itoa(lineIdx + 1)
+	if present {
+		s.num.Text = strconv.Itoa(line + 1)
 	}
 	s.num.Move(fyne.NewPos(x, y))
-	s.num.Resize(fyne.NewSize(numW, textH))
+	s.num.Resize(fyne.NewSize(numberWidth()-10, textH))
 
-	tx := x + numW + 10
+	tx := x + numberWidth()
 	avail := x + w - tx - 4
-	runes := []rune(text)
-	if !ok {
-		runes = nil
-	}
-	vis, truncated := fitRunes(runes, avail)
+	c := fc.caret
+	hasCaret := fc.editable() && left == c.left &&
+		(present && line == c.pos.Line || len(fc.lines(left)) == 0 && rr.w.row == 0)
 
-	start, end := clamp(hl.Start, len(vis)), clamp(hl.End, len(vis))
-	if end < start {
-		end = start
-	}
-	pre, mid, post := string(vis[:start]), string(vis[start:end]), string(vis[end:])
-	if truncated {
-		post += "…"
-	}
-
-	preW, midW := measure(pre).Width, measure(mid).Width
-	for _, t := range []*canvas.Text{s.pre, s.mid, s.post} {
-		t.Color = fg
-		t.TextSize = textSize()
-	}
-	s.num.TextSize = textSize()
-	s.pre.Text, s.mid.Text, s.post.Text = pre, mid, post
-	s.pre.Move(fyne.NewPos(tx, y))
-	s.mid.Move(fyne.NewPos(tx+preW, y))
-	s.post.Move(fyne.NewPos(tx+preW+midW, y))
-	for _, t := range []*canvas.Text{s.pre, s.mid, s.post} {
-		t.Resize(t.MinSize())
+	// 変換中の文字列は、カーソルの位置に差し込んで見せる
+	composing := pick(hasCaret, e.composing, "")
+	under, col := diff.Range{}, c.pos.Col
+	if composing != "" {
+		r := []rune(text)
+		n := edit.RuneLen(composing)
+		text = string(r[:col]) + composing + string(r[col:])
+		under = diff.Range{Start: col, End: col + n}
+		col += n
+		hl = diff.Range{}
 	}
 
-	if midW > 0 {
-		s.hl.Move(fyne.NewPos(tx+preW, 1))
-		s.hl.Resize(fyne.NewSize(midW, h-2))
-	} else {
-		s.hl.Hide()
+	l := e.layouts.line(text)
+	i, j := l.visible(e.hscroll, avail)
+	end := ""
+	if j < len(l.x)-1 { // 右に続きがある
+		end = "…"
+		i, j = l.visible(e.hscroll, avail-measure(end).Width)
 	}
+	// 行の中の範囲 [from, to) を、画面に見えている部分の横位置に直す
+	span := func(from, to int) (float32, float32) {
+		a, b := clampBetween(l.index(from), i, j), clampBetween(l.index(to), i, j)
+		return tx + l.x[a] - e.hscroll, l.x[b] - l.x[a]
+	}
+	box := func(r *canvas.Rectangle, col color.Color, x, y, w, h float32) {
+		if w <= 0 {
+			r.Hide()
+			return
+		}
+		r.FillColor = col
+		r.Move(fyne.NewPos(x, y))
+		r.Resize(fyne.NewSize(w, h))
+	}
+
+	s.text.Color = themeColor(theme.ColorNameForeground)
+	s.text.TextSize = textSize()
+	s.text.Text = blank + l.text(i, j) + end
+	s.text.Move(fyne.NewPos(tx+l.x[i]-e.hscroll-measure(blank).Width, y))
+	s.text.Resize(s.text.MinSize())
+
+	hx, hw := span(hl.Start, hl.End)
+	box(s.hl, colInline, hx, 1, hw, h-2)
+
+	var sx, sw float32
+	if from, to := c.selection(); left == c.left && from != to && present && line >= from.Line && line <= to.Line && composing == "" {
+		first, last := 0, len(l.runes)
+		if line == from.Line {
+			first = from.Col
+		}
+		if line == to.Line {
+			last = to.Col
+		}
+		sx, sw = span(first, last)
+		if line < to.Line && end == "" {
+			sw += measure("0").Width / 2 // 改行も選択していることを示す
+		}
+	}
+	box(s.sel, themeColor(theme.ColorNameSelection), sx, 0, sw, h)
+
+	ux, uw := span(under.Start, under.End)
+	box(s.under, themeColor(theme.ColorNameForeground), ux, h-2, uw, 1)
+
+	cx := l.colX(col) - e.hscroll
+	show := hasCaret && e.focused && cx >= -1 && cx <= avail+2
+	box(s.caret, themeColor(theme.ColorNameForeground), tx+cx-1, 0, pick[float32](show, 2, 0), h)
 }
+
+func clampBetween(v, lo, hi int) int { return max(lo, min(v, hi)) }
 
 func clamp(v, hi int) int {
 	if v < 0 {
@@ -217,20 +287,4 @@ func clamp(v, hi int) int {
 		return hi
 	}
 	return v
-}
-
-// fitRunes は幅 avail に収まるよう文字列を切り詰める（末尾に … を付ける前提）。
-func fitRunes(r []rune, avail float32) ([]rune, bool) {
-	if len(r) == 0 || measure(string(r)).Width <= avail {
-		return r, false
-	}
-	full := measure(string(r)).Width
-	n := int(float32(len(r)) * avail / full)
-	if n > len(r) {
-		n = len(r)
-	}
-	for n > 0 && measure(string(r[:n])+"…").Width > avail {
-		n--
-	}
-	return r[:n], true
 }
