@@ -66,7 +66,9 @@ func normalize(s string, o Options) string {
 }
 
 // Compute は a（左）と b（右）の行差分を計算する。
-func Compute(a, b []string, o Options) Result {
+func Compute(a, b []string, o Options) Result { return compute(a, b, o, maxEditDistance) }
+
+func compute(a, b []string, o Options, limit int) Result {
 	na, nb := a, b
 	if o.IgnoreWhitespace || o.IgnoreCase {
 		na = make([]string, len(a))
@@ -78,7 +80,7 @@ func Compute(a, b []string, o Options) Result {
 			nb[i] = normalize(s, o)
 		}
 	}
-	removed, inserted := editScript(na, nb)
+	removed, inserted := editScript(na, nb, limit)
 
 	var res Result
 	i, j := 0, 0
@@ -126,8 +128,90 @@ func Compute(a, b []string, o Options) Result {
 	return res
 }
 
+// updateEditDistance は Update が 1 回に調べる違いの上限。入力のたびに呼ばれるので小さくする。
+const updateEditDistance = 200
+
+// Update は、片側の行 edited を n 行に置き換えたあとの比較結果を、直前の結果 r から作る。
+// a と b は置き換えたあとの行。編集した行と隣り合う差異だけを調べ直すので、大きなファイルでも速い。
+// 行の対応は必ず正しいが、全体を見渡した最短の差分とは限らない（それには Compute を使う）。
+func (r Result) Update(a, b []string, left bool, edited Range, n int, o Options) Result {
+	side := func(row Row) int {
+		if left {
+			return row.Left
+		}
+		return row.Right
+	}
+	// 編集した行を含む表示行 [lo, hi)
+	lo := 0
+	for lo < len(r.Rows) && side(r.Rows[lo]) < edited.Start { // 行の無い側は -1 なので、続けて飛ばす
+		lo++
+	}
+	hi := lo
+	for i := lo; i < len(r.Rows) && side(r.Rows[i]) < edited.End; i++ {
+		if side(r.Rows[i]) >= 0 {
+			hi = i + 1
+		}
+	}
+	// 隣り合う差異まで広げる。両端は同一の行（またはファイルの端）になる
+	for lo > 0 && r.Rows[lo-1].Kind != Equal {
+		lo--
+	}
+	for hi < len(r.Rows) && r.Rows[hi].Kind != Equal {
+		hi++
+	}
+
+	delta := n - edited.Len()
+	dl, dr := 0, delta
+	if left {
+		dl, dr = delta, 0
+	}
+	l0, r0, l1, r1 := 0, 0, len(a), len(b)
+	if lo > 0 {
+		l0, r0 = r.Rows[lo-1].Left+1, r.Rows[lo-1].Right+1
+	}
+	if hi < len(r.Rows) {
+		l1, r1 = r.Rows[hi].Left+dl, r.Rows[hi].Right+dr
+	}
+	sub := compute(a[l0:l1], b[r0:r1], o, updateEditDistance)
+
+	shift := func(i, d int) int {
+		if i < 0 {
+			return i
+		}
+		return i + d
+	}
+	b0 := 0
+	for b0 < len(r.Blocks) && r.Blocks[b0].Rows.End <= lo {
+		b0++
+	}
+	b1 := b0
+	for b1 < len(r.Blocks) && r.Blocks[b1].Rows.Start < hi {
+		b1++
+	}
+	out := Result{
+		Rows:   make([]Row, 0, len(r.Rows)-(hi-lo)+len(sub.Rows)),
+		Blocks: make([]Block, 0, len(r.Blocks)-(b1-b0)+len(sub.Blocks)),
+	}
+	add := func(rows []Row, blocks []Block, dl, dr, drow, dblk int) {
+		for _, w := range rows {
+			out.Rows = append(out.Rows, Row{shift(w.Left, dl), shift(w.Right, dr), w.Kind, shift(w.Block, dblk)})
+		}
+		for _, k := range blocks {
+			out.Blocks = append(out.Blocks, Block{
+				Left:  Range{k.Left.Start + dl, k.Left.End + dl},
+				Right: Range{k.Right.Start + dr, k.Right.End + dr},
+				Rows:  Range{k.Rows.Start + drow, k.Rows.End + drow},
+			})
+		}
+	}
+	add(r.Rows[:lo], r.Blocks[:b0], 0, 0, 0, 0)
+	add(sub.Rows, sub.Blocks, l0, r0, lo, b0)
+	add(r.Rows[hi:], r.Blocks[b1:], dl, dr, len(sub.Rows)-(hi-lo), len(sub.Blocks)-(b1-b0))
+	return out
+}
+
 // editScript は a から削除する行・b に挿入する行の印を返す。
-func editScript(a, b []string) (removed, inserted []bool) {
+func editScript(a, b []string, limit int) (removed, inserted []bool) {
 	removed = make([]bool, len(a))
 	inserted = make([]bool, len(b))
 
@@ -142,7 +226,7 @@ func editScript(a, b []string) (removed, inserted []bool) {
 	}
 	ma, mb := a[pre:len(a)-suf], b[pre:len(b)-suf]
 
-	rm, in, ok := myers(ma, mb)
+	rm, in, ok := myers(ma, mb, limit)
 	if !ok { // 違いすぎる: 中間部分を丸ごと置き換え扱い
 		for k := range ma {
 			removed[pre+k] = true
@@ -169,7 +253,7 @@ type window struct {
 func (w window) at(i int) int { return w.vals[i-w.base] }
 
 // myers は Myers の O(ND) アルゴリズム。削除行・挿入行のインデックスを返す。
-func myers(a, b []string) (removed, inserted []int, ok bool) {
+func myers(a, b []string, limit int) (removed, inserted []int, ok bool) {
 	n, m := len(a), len(b)
 	if n == 0 && m == 0 {
 		return nil, nil, true
@@ -181,7 +265,7 @@ func myers(a, b []string) (removed, inserted []int, ok bool) {
 
 	found := false
 	for d := 0; d <= maxD && !found; d++ {
-		if d > maxEditDistance {
+		if d > limit {
 			return nil, nil, false
 		}
 		lo, hi := off-d-1, off+d+2

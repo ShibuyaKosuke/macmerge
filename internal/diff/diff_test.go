@@ -3,6 +3,7 @@ package diff
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -141,5 +142,75 @@ func BenchmarkLargeFile(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		Compute(a, c, Options{})
+	}
+}
+
+// 編集のたびに Update を重ねても、行の対応が正しいままであること
+func TestRandomUpdate(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	gen := func(n int) []string {
+		s := make([]string, n)
+		for i := range s {
+			s[i] = []string{"a", "b", "A", " a", "c"}[rng.Intn(5)]
+		}
+		return s
+	}
+	for iter := 0; iter < 500; iter++ {
+		o := Options{IgnoreCase: iter%2 == 0, IgnoreWhitespace: iter%3 == 0}
+		sides := [2][]string{gen(rng.Intn(20)), gen(rng.Intn(20))}
+		r := Compute(sides[0], sides[1], o)
+		for step := 0; step < 30; step++ {
+			k := rng.Intn(2)
+			s := sides[k]
+			start := rng.Intn(len(s) + 1)
+			end := start + rng.Intn(min(3, len(s)-start)+1)
+			ins := gen(rng.Intn(3))
+			sides[k] = slices.Concat(s[:start], ins, s[end:])
+			r = r.Update(sides[0], sides[1], k == 0, Range{start, end}, len(ins), o)
+			checkResult(t, r, sides[0], sides[1], o)
+		}
+	}
+}
+
+// checkResult は、すべての行がちょうど 1 回ずつ順に並び、ブロックが差異の行と一致していることを確かめる。
+func checkResult(t *testing.T, r Result, a, b []string, o Options) {
+	t.Helper()
+	i, j, blk := 0, 0, -1
+	for n, row := range r.Rows {
+		if row.Left >= 0 {
+			if row.Left != i {
+				t.Fatalf("行 %d: 左 = %d, want %d", n, row.Left, i)
+			}
+			i++
+		}
+		if row.Right >= 0 {
+			if row.Right != j {
+				t.Fatalf("行 %d: 右 = %d, want %d", n, row.Right, j)
+			}
+			j++
+		}
+		if row.Kind == Equal {
+			if row.Block != -1 || normalize(a[row.Left], o) != normalize(b[row.Right], o) {
+				t.Fatalf("行 %d: 同一の行がおかしい: %+v", n, row)
+			}
+			continue
+		}
+		if n == 0 || r.Rows[n-1].Kind == Equal {
+			blk++
+		}
+		if row.Block != blk || n < r.Blocks[blk].Rows.Start || n >= r.Blocks[blk].Rows.End {
+			t.Fatalf("行 %d: ブロックがおかしい: %+v", n, row)
+		}
+	}
+	if i != len(a) || j != len(b) || blk != len(r.Blocks)-1 {
+		t.Fatalf("足りない: 左 %d/%d 右 %d/%d ブロック %d/%d", i, len(a), j, len(b), blk+1, len(r.Blocks))
+	}
+	for _, k := range r.Blocks {
+		if k.Rows.Len() != max(k.Left.Len(), k.Right.Len()) {
+			t.Fatalf("ブロックの行数がおかしい: %+v", k)
+		}
+		if k.Left.Len() > 0 && r.Rows[k.Rows.Start].Left != k.Left.Start || k.Right.Len() > 0 && r.Rows[k.Rows.Start].Right != k.Right.Start {
+			t.Fatalf("ブロックの範囲がおかしい: %+v", k)
+		}
 	}
 }
