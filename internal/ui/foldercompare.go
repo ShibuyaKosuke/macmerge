@@ -35,6 +35,7 @@ type folderCompare struct {
 	pressedRow int
 	opening    bool // ボタンを離したら pressedRow の比較を開く
 
+	counts   string // 画面の下に出す件数
 	table    *widget.Table
 	status   *widget.Label
 	progress *widget.ProgressBarInfinite
@@ -120,7 +121,7 @@ func (fv *folderCompare) build() {
 			text := ""
 			switch id.Col {
 			case 0:
-				text = it.Name()
+				text = it.Name() + linkNote(it)
 			case 1:
 				text = it.Dir()
 			case 2:
@@ -143,10 +144,13 @@ func (fv *folderCompare) build() {
 			o.(*widget.Label).SetText(folderHeaders[id.Col])
 		}
 	}
-	for i, w := range []float32{280, 280, 90, 160, 160} {
+	for i, w := range []float32{360, 250, 90, 160, 160} {
 		fv.table.SetColumnWidth(i, w)
 	}
-	fv.table.OnSelected = func(id widget.TableCellID) { fv.selected = id.Row }
+	fv.table.OnSelected = func(id widget.TableCellID) {
+		fv.selected = id.Row
+		fv.updateStatus()
+	}
 
 	hide := widget.NewCheck("同一を隠す", func(b bool) {
 		fv.hideIdentical = b
@@ -165,6 +169,7 @@ func (fv *folderCompare) build() {
 	paths.Truncation = fyne.TextTruncateEllipsis
 
 	fv.status = widget.NewLabel("")
+	fv.status.Truncation = fyne.TextTruncateEllipsis
 	fv.progress = widget.NewProgressBarInfinite()
 	fv.progress.Hide()
 
@@ -211,8 +216,9 @@ func (fv *folderCompare) applyFilter() {
 	for _, it := range fv.items {
 		counts[it.Status]++
 	}
-	fv.status.SetText(fmt.Sprintf("相違 %d   左のみ %d   右のみ %d   同一 %d",
-		counts[folder.Different], counts[folder.LeftOnly], counts[folder.RightOnly], counts[folder.Identical]))
+	fv.counts = fmt.Sprintf("相違 %d   左のみ %d   右のみ %d   同一 %d",
+		counts[folder.Different], counts[folder.LeftOnly], counts[folder.RightOnly], counts[folder.Identical])
+	fv.updateStatus()
 }
 
 // mouseDown は 1 回目の押下でセルを選び、2 回目（ダブルクリック）なら 1 回目の行を開く準備をする。
@@ -239,42 +245,135 @@ func (fv *folderCompare) mouseUp() {
 	}
 }
 
+// updateStatus は件数を出す。選んだ行にリンクがあれば、リンク先も出す。
+func (fv *folderCompare) updateStatus() {
+	text := fv.counts
+	if it, ok := fv.selectedItem(); ok {
+		for _, s := range []struct {
+			name string
+			e    folder.Entry
+		}{{"左", it.Left}, {"右", it.Right}} {
+			if s.e.Link != "" {
+				text += fmt.Sprintf("   |   %sのリンク先: %s", s.name, s.e.Link)
+			}
+		}
+		if it.Left.Link != "" && it.Right.Link != "" && it.Left.Kind == folder.Folder && it.Right.Kind == folder.Folder {
+			text += "   |   リンク先の場所だけを比べています。中はダブルクリックで比べられます"
+		}
+	}
+	fv.status.SetText(text)
+}
+
+// linkNote は、リンクの行の名前のあとに付ける説明を返す（リンクでなければ空）。
+func linkNote(it folder.Item) string {
+	kind := func(e folder.Entry) string {
+		switch {
+		case e.Via:
+			return "リンク先の中"
+		case e.Kind == folder.Broken:
+			return "開けないリンク"
+		case e.Kind == folder.Folder && e.Link != "":
+			return "フォルダへのリンク"
+		case e.Kind == folder.Folder:
+			return "フォルダ"
+		case e.Link != "":
+			return "リンク"
+		}
+		return ""
+	}
+	l, r := kind(it.Left), kind(it.Right)
+	switch {
+	case l == "" && r == "":
+		return ""
+	case !it.HasLeft || !it.HasRight:
+		return "（" + l + r + "）"
+	case l == r:
+		return "（左右とも" + l + "）"
+	case r == "":
+		return "（左は" + l + "）"
+	case l == "":
+		return "（右は" + r + "）"
+	}
+	return "（左は" + l + "、右は" + r + "）"
+}
+
+func (fv *folderCompare) selectedItem() (folder.Item, bool) {
+	if fv.selected < 0 || fv.selected >= len(fv.visible) {
+		return folder.Item{}, false
+	}
+	return fv.visible[fv.selected], true
+}
+
+// openRow はその行の比較を開く。左右ともフォルダなら、フォルダ比較を開く。
 func (fv *folderCompare) openRow(row int) {
 	if row < 0 || row >= len(fv.visible) {
 		return
 	}
-	rel := filepath.FromSlash(fv.visible[row].Rel)
-	ShowFileCompare(fv.app, filepath.Join(fv.left, rel), filepath.Join(fv.right, rel))
+	it := fv.visible[row]
+	rel := filepath.FromSlash(it.Rel)
+	left, right := filepath.Join(fv.left, rel), filepath.Join(fv.right, rel)
+	switch {
+	case it.Left.Kind == folder.File && it.Right.Kind == folder.File: // 片側に無いファイルも含む
+		ShowFileCompare(fv.app, left, right)
+	case it.HasLeft && it.HasRight && it.Left.Kind == folder.Folder && it.Right.Kind == folder.Folder:
+		ShowFolderCompare(fv.app, left, right)
+	default:
+		dialog.ShowInformation("比較を開けません", it.Rel+linkNote(it)+"\n\n左右ともファイルか、左右ともフォルダのときだけ開けます。", fv.win)
+	}
 }
 
 func (fv *folderCompare) confirmCopy(toRight bool) {
-	if fv.selected < 0 || fv.selected >= len(fv.visible) {
+	it, ok := fv.selectedItem()
+	if !ok {
 		return
 	}
-	it := fv.visible[fv.selected]
-	if (toRight && !it.HasLeft) || (!toRight && !it.HasRight) {
-		dialog.ShowInformation("コピーできません", "コピー元のファイルがありません。", fv.win)
-		return
-	}
-	rel := filepath.FromSlash(it.Rel)
-	src, dst := filepath.Join(fv.left, rel), filepath.Join(fv.right, rel)
+	from, to, srcRoot, dstRoot, has, hasDst := "左", "右", fv.left, fv.right, it.HasLeft, it.HasRight
+	src := it.Left
 	if !toRight {
-		src, dst = dst, src
+		from, to, srcRoot, dstRoot, has, hasDst, src = to, from, dstRoot, srcRoot, hasDst, has, it.Right
 	}
-	if folder.SameFile(src, dst) {
+	refuse := func(reason string) { dialog.ShowInformation("コピーできません", reason, fv.win) }
+	switch {
+	case !has:
+		refuse("コピー元のファイルがありません。")
+		return
+	case src.Kind == folder.Broken:
+		refuse(fmt.Sprintf("%s の%sは、リンク先を開けないリンクです。", it.Rel, from))
+		return
+	case src.Kind == folder.Folder:
+		refuse(fmt.Sprintf("%s の%sは、フォルダへのリンクか、フォルダです。\nコピーできるのはファイルだけです。", it.Rel, from))
+		return
+	}
+	path := filepath.Join(srcRoot, filepath.FromSlash(it.Rel))
+	dst, err := folder.Resolve(dstRoot, it.Rel)
+	if err != nil {
+		refuse(fmt.Sprintf("%s\n\n%s", it.Rel, err))
+		return
+	}
+	if folder.SameFile(path, dst.Path) {
 		dialog.ShowInformation("コピーは不要です", it.Rel+" は、左右が同じファイルを指しています。\nどちらを変更しても両方に反映されます。", fv.win)
 		return
 	}
-	side := "左"
-	if toRight {
-		side = "右"
+
+	title, msg := "コピー", fmt.Sprintf("%s を%sへコピーします。", it.Rel, to)
+	if src.Link != "" {
+		msg += fmt.Sprintf("\n%sはリンクなので、リンク先の中身をコピーします。", from)
 	}
-	msg := fmt.Sprintf("%s を%sへコピーします。\n同名のファイルがある場合は上書きされます。", it.Rel, side)
-	dialog.ShowConfirm("上書きコピー", msg, func(ok bool) {
+	if dst.ViaLinks {
+		msg += fmt.Sprintf("\n\n%sはリンクなので、リンク先の次の場所に書き込まれます。\n\n%s\n", to, dst.Path)
+	}
+	if dst.Exists {
+		title = "上書きコピー"
+		if !hasDst { // Mac では、大文字と小文字だけが違う名前も同じファイルになる
+			msg += fmt.Sprintf("\n%sに、この行には出ていない同じ名前のファイルがあります（大文字と小文字だけが違う名前など）。", to)
+		}
+		msg += "\nそこにあるファイルの今の中身は、上書きされて失われます。"
+	}
+	dialog.ShowConfirm(title, msg, func(ok bool) {
 		if !ok {
 			return
 		}
-		if err := folder.CopyFile(src, dst); err != nil {
+		if err := folder.CopyFile(path, dst.Path); err != nil {
 			dialog.ShowError(err, fv.win)
 			return
 		}

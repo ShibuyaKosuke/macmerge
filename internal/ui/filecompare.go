@@ -40,10 +40,12 @@ type fileCompare struct {
 	gen                   int  // 比較結果が古くなったことを見分ける番号
 	rescan                *time.Timer
 	unreadable            string // 読み込めず比較できないときの説明（比較できるときは空）
-	askingL, askingR      bool   // 「ファイルが変更されています」の確認を表示中か
+	askingL, askingR      bool   // 保存する前の確認を表示中か
+	chosenL, chosenR      *textfile.Encoding
 
 	list             *editor
 	find             *findBar
+	doubtL, doubtR   *doubtBar
 	enc              *encBar
 	eol              *eolBar
 	overview         *overviewBar
@@ -51,6 +53,7 @@ type fileCompare struct {
 	shownL, shownR   *detail // 詳細ペインに今出している内容
 	status           *widget.Label
 	headL, headR     *widget.Label
+	encL, encR       *widget.Button
 	saveL, saveR     *widget.Button
 	undoBtn, redoBtn *widget.Button
 	mergeBtns        []*widget.Button // コピー操作のボタン
@@ -82,6 +85,7 @@ func (fc *fileCompare) build() {
 		}
 	}
 
+	fc.doubtL, fc.doubtR = newDoubtBar(fc, true, do), newDoubtBar(fc, false, do)
 	fc.enc = newEncBar(fc)
 	fc.eol = newEOLBar(fc, do)
 
@@ -91,9 +95,11 @@ func (fc *fileCompare) build() {
 	fc.headR.Truncation = fyne.TextTruncateEllipsis
 	fc.saveL = widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), do(func() { fc.save(true) }))
 	fc.saveR = widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), do(func() { fc.save(false) }))
+	fc.encL = widget.NewButton("文字コード", func() { fc.commitComposing(); fc.showEncodings(true, fc.encL) })
+	fc.encR = widget.NewButton("文字コード", func() { fc.commitComposing(); fc.showEncodings(false, fc.encR) })
 	header := container.NewGridWithColumns(2,
-		container.NewBorder(nil, nil, nil, fc.saveL, fc.headL),
-		container.NewBorder(nil, nil, nil, fc.saveR, fc.headR),
+		container.NewBorder(nil, nil, nil, container.NewHBox(fc.encL, fc.saveL), fc.headL),
+		container.NewBorder(nil, nil, nil, container.NewHBox(fc.encR, fc.saveR), fc.headR),
 	)
 
 	// ツールバー（ショートカットは WinMerge に合わせて ⌥+矢印）
@@ -129,7 +135,7 @@ func (fc *fileCompare) build() {
 	fc.status = widget.NewLabel("")
 
 	fc.win.SetContent(container.NewBorder(
-		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.enc.box, fc.eol.box, fc.find.box),
+		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.doubtL.box, fc.doubtR.box, fc.enc.box, fc.eol.box, fc.find.box),
 		container.NewVBox(widget.NewSeparator(), detail, widget.NewSeparator(), fc.status),
 		nil, fc.overview,
 		fc.list,
@@ -220,10 +226,10 @@ func (fc *fileCompare) confirmReload() {
 
 func (fc *fileCompare) reload() {
 	var lerr, rerr error
-	if fc.left, lerr = textfile.Load(fc.leftPath); lerr != nil {
+	if fc.left, lerr = fc.load(true); lerr != nil {
 		dialog.ShowError(lerr, fc.win)
 	}
-	if fc.right, rerr = textfile.Load(fc.rightPath); rerr != nil {
+	if fc.right, rerr = fc.load(false); rerr != nil {
 		dialog.ShowError(rerr, fc.win)
 	}
 	fc.unreadable = fc.describeUnreadable(lerr, rerr)
@@ -425,6 +431,8 @@ func (fc *fileCompare) texts(r diff.Row) (lt string, lok bool, rt string, rok bo
 
 func (fc *fileCompare) refreshAll() {
 	fc.syncDirty()
+	fc.doubtL.sync()
+	fc.doubtR.sync()
 	fc.enc.sync()
 	fc.eol.sync() // 行末の印は、この結果をもとに描く
 	fc.list.Refresh()
@@ -447,10 +455,16 @@ func (fc *fileCompare) updateHeader() {
 		if !f.Exists {
 			return mark + f.Path + "（新規）"
 		}
-		return fmt.Sprintf("%s%s  [%s · %s]", mark, f.Path, f.Format(), f.LineEnding())
+		link := ""
+		if f.IsLink {
+			link = "リンク · " // 保存すると、リンク先のファイルが変わる
+		}
+		return fmt.Sprintf("%s%s  [%s%s · %s]", mark, f.Path, link, f.Format(), f.LineEnding())
 	}
 	fc.headL.SetText(head(fc.left, fc.leftDirty))
 	fc.headR.SetText(head(fc.right, fc.rightDirty))
+	setEnabled(fc.encL, fc.left.Loaded() && fc.left.Exists)
+	setEnabled(fc.encR, fc.right.Loaded() && fc.right.Exists)
 	setEnabled(fc.saveL, fc.leftDirty)
 	setEnabled(fc.saveR, fc.rightDirty)
 	setEnabled(fc.undoBtn, len(fc.undo) > 0)
@@ -710,6 +724,8 @@ func (fc *fileCompare) save(left bool) {
 	switch err := fc.file(left).Save(); {
 	case errors.Is(err, textfile.ErrChangedOnDisk):
 		fc.askChangedOnDisk(left)
+	case errors.Is(err, textfile.ErrDoubtfulEncoding):
+		fc.askEncoding(left)
 	case err != nil:
 		dialog.ShowError(err, fc.win)
 	default:
@@ -720,36 +736,16 @@ func (fc *fileCompare) save(left bool) {
 
 // askChangedOnDisk は、開いたあとに別のアプリが変更したファイルをどう保存するかを選んでもらう。
 func (fc *fileCompare) askChangedOnDisk(left bool) {
-	asking := &fc.askingR
-	if left {
-		asking = &fc.askingL
-	}
-	if *asking {
-		return // ⌘S を続けて押しても、同じ確認を重ねない
-	}
-	*asking = true
-
 	msg := widget.NewLabel(filepath.Base(fc.file(left).Path) + " は、開いたあとに別のアプリで変更されています。まだ保存していません。\n\n" +
 		"・別ファイルに保存: この画面の内容を新しいファイルに保存します。元のファイルは変わりません。\n" +
 		"・変更後の内容を読み込む: この画面の内容を置き換えます。「元に戻す」で戻せます。\n" +
 		"・上書き保存: 別のアプリの変更は失われます。")
-	d := dialog.NewCustomWithoutButtons("ファイルが変更されています", msg, fc.win)
-	button := func(label string, imp widget.Importance, f func()) fyne.CanvasObject {
-		b := widget.NewButton(label, func() {
-			d.Hide()
-			f()
-		})
-		b.Importance = imp
-		return b
-	}
-	d.SetButtons([]fyne.CanvasObject{
-		button("キャンセル", widget.MediumImportance, func() {}),
-		button("上書き保存", widget.DangerImportance, func() { fc.overwrite(left) }),
-		button("変更後の内容を読み込む", widget.MediumImportance, func() { fc.loadFromDisk(left) }),
-		button("別ファイルに保存", widget.HighImportance, func() { fc.saveCopy(left) }),
-	})
-	d.SetOnClosed(func() { *asking = false })
-	d.Show()
+	fc.choose("ファイルが変更されています", msg, left,
+		choice{"キャンセル", widget.MediumImportance, func() {}},
+		choice{"上書き保存", widget.DangerImportance, func() { fc.overwrite(left) }},
+		choice{"変更後の内容を読み込む", widget.MediumImportance, func() { fc.loadFromDisk(left) }},
+		choice{"別ファイルに保存", widget.HighImportance, func() { fc.saveCopy(left) }},
+	)
 }
 
 func (fc *fileCompare) overwrite(left bool) {
@@ -764,7 +760,7 @@ func (fc *fileCompare) overwrite(left bool) {
 // loadFromDisk は片側だけを読み込み直す。反対側の未保存の変更はそのまま残し、
 // 置き換える前の内容には「元に戻す」で戻れるようにする。
 func (fc *fileCompare) loadFromDisk(left bool) {
-	f, err := textfile.Load(fc.file(left).Path)
+	f, err := fc.load(left)
 	if err != nil {
 		dialog.ShowError(err, fc.win) // 読めないときは、画面の内容を残す
 		return

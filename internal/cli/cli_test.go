@@ -246,3 +246,32 @@ func TestLinkedDirs(t *testing.T) {
 		t.Errorf("code=%d\n%s\nwant\n%s", code, got, want)
 	}
 }
+
+// 中にあるリンクも、リンクと分かる形で出力すること
+func TestLinksInsideDirs(t *testing.T) {
+	dir := t.TempDir()
+	l, r := filepath.Join(dir, "l"), filepath.Join(dir, "r")
+	err := errors.Join(os.Mkdir(l, 0o755), os.Mkdir(r, 0o755),
+		os.WriteFile(filepath.Join(l, "f"), []byte("1\n"), 0o644), os.WriteFile(filepath.Join(dir, "s"), []byte("2\n"), 0o644))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Symlink("../s", filepath.Join(r, "f")), os.Symlink("no", filepath.Join(l, "gone")), os.Symlink("..", filepath.Join(r, "up"))); err != nil {
+		t.Skip(err)
+	}
+	code, out, _ := run(t, "--json", "--hunks", l, r)
+	var rep DirReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || code != ExitDiff || len(rep.Items) != 3 {
+		t.Fatalf("code=%d %v %s", code, err, out)
+	}
+	f, gone, up := rep.Items[0], rep.Items[1], rep.Items[2]
+	if f.Status != "different" || len(f.Hunks) != 1 || f.Left.Link != "" || f.Right.Link != "../s" || f.Right.Kind != "" {
+		t.Errorf("f: %+v %+v", f, f.Right)
+	}
+	if gone.Status != "leftOnly" || gone.Left.Kind != "broken" || gone.Left.Link != "no" {
+		t.Errorf("gone: %+v", gone.Left)
+	}
+	if up.Status != "rightOnly" || up.Right.Kind != "directory" || up.Right.Link != ".." {
+		t.Errorf("up: %+v", up.Right)
+	}
+}
