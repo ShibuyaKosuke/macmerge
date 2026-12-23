@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,7 @@ func setup(t *testing.T) (string, string) {
 
 func run(t *testing.T, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	code := Run(args, &out, &errb, nil)
+	code := Run(args, &out, &errb)
 	return code, out.String(), errb.String()
 }
 
@@ -149,11 +150,41 @@ func TestIsCLI(t *testing.T) {
 	}
 }
 
-func TestSplitLines(t *testing.T) {
-	if got := SplitLines("a\r\nb"); len(got) != 2 || got[1] != "b" {
-		t.Fatal(got)
+// 改行だけが違うときも終了コードは 1 のままで、何が違うかが lineEndings で分かること
+func TestLineEndings(t *testing.T) {
+	cases := []struct {
+		name, left, right string
+		want              *LineEndings
+	}{
+		{"全部違う", "a\r\nb\r\n", "a\nb\n", &LineEndings{EOLInfo{2, 0, true}, EOLInfo{0, 2, true}, 2}},
+		{"混在", "a\r\nb\n", "a\nb\n", &LineEndings{EOLInfo{1, 1, true}, EOLInfo{0, 2, true}, 1}},
+		{"最後の改行だけ", "a\nb", "a\nb\n", &LineEndings{EOLInfo{0, 1, false}, EOLInfo{0, 2, true}, 0}},
+		{"文字だけ違う", "a\n", "b\n", nil},
 	}
-	if got := SplitLines(""); len(got) != 0 {
-		t.Fatal(got)
+	for _, c := range cases {
+		l, r := t.TempDir(), t.TempDir()
+		write(t, filepath.Join(l, "f"), c.left)
+		write(t, filepath.Join(r, "f"), c.right)
+
+		code, out, _ := run(t, "--json", filepath.Join(l, "f"), filepath.Join(r, "f"))
+		var file FileReport
+		if err := json.Unmarshal([]byte(out), &file); err != nil {
+			t.Fatal(err)
+		}
+		if code != ExitDiff || file.Identical || !reflect.DeepEqual(file.LineEndings, c.want) {
+			t.Errorf("%s: code=%d %+v", c.name, code, file.LineEndings)
+		}
+		if c.want == nil && strings.Contains(out, "lineEndings") {
+			t.Errorf("%s: 違いが無いのに出力される: %s", c.name, out)
+		}
+
+		code, out, _ = run(t, "--json", "--hunks", l, r)
+		var dir DirReport
+		if err := json.Unmarshal([]byte(out), &dir); err != nil {
+			t.Fatal(err)
+		}
+		if code != ExitDiff || dir.Items[0].Status != "different" || !reflect.DeepEqual(dir.Items[0].LineEndings, c.want) {
+			t.Errorf("%s（フォルダ）: code=%d %+v", c.name, code, dir.Items[0])
+		}
 	}
 }

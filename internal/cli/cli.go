@@ -14,6 +14,7 @@ import (
 
 	"github.com/ShibuyaKosuke/macmerge/internal/diff"
 	"github.com/ShibuyaKosuke/macmerge/internal/folder"
+	"github.com/ShibuyaKosuke/macmerge/internal/textfile"
 )
 
 // 終了コード（diff コマンドと同じ慣習）
@@ -46,9 +47,6 @@ type Options struct {
 	Compact  bool
 }
 
-// Loader はテキストファイルを行の配列として読む関数（文字コード判別は呼び出し側で差し替え可能）。
-type Loader func(path string) ([]string, error)
-
 // FileInfo はファイル 1 つ分の情報。
 type FileInfo struct {
 	Size     int64     `json:"size"`
@@ -68,6 +66,20 @@ type Hunk struct {
 	Right Side `json:"right"`
 }
 
+// LineEndings は左右の改行コードの違い。違いがあるときだけ出力する。
+type LineEndings struct {
+	Left           EOLInfo `json:"left"`
+	Right          EOLInfo `json:"right"`
+	DifferentLines int     `json:"differentLines"` // 左右で対応する行のうち、改行コードが違うものの数
+}
+
+// EOLInfo は片側の改行コードごとの行数と、最後の行が改行で終わっているか。
+type EOLInfo struct {
+	CRLF         int  `json:"crlf"`
+	LF           int  `json:"lf"`
+	FinalNewline bool `json:"finalNewline"`
+}
+
 // Item はディレクトリ比較の 1 ファイル分。
 type Item struct {
 	Path   string    `json:"path"`
@@ -77,6 +89,8 @@ type Item struct {
 	Binary bool      `json:"binary,omitempty"`
 	Hunks  []Hunk    `json:"hunks,omitempty"`
 	Error  string    `json:"error,omitempty"`
+
+	LineEndings *LineEndings `json:"lineEndings,omitempty"`
 }
 
 // Summary は件数の集計。
@@ -108,6 +122,8 @@ type FileReport struct {
 	RightInfo *FileInfo `json:"rightInfo"`
 	Hunks     []Hunk    `json:"hunks"`
 	Error     string    `json:"error,omitempty"`
+
+	LineEndings *LineEndings `json:"lineEndings,omitempty"`
 }
 
 // IsCLI は引数に --json があるか（GUI を起動せずに CLI として動くか）を返す。
@@ -123,8 +139,8 @@ func IsCLI(args []string) bool {
 	return false
 }
 
-// Run は CLI を実行して終了コードを返す。load が nil なら UTF-8 として読む。
-func Run(args []string, stdout, stderr io.Writer, load Loader) int {
+// Run は CLI を実行して終了コードを返す。
+func Run(args []string, stdout, stderr io.Writer) int {
 	var opt Options
 	var paths []string
 	onlyPaths := false
@@ -155,9 +171,6 @@ func Run(args []string, stdout, stderr io.Writer, load Loader) int {
 		fmt.Fprint(stderr, usage)
 		return ExitError
 	}
-	if load == nil {
-		load = LoadUTF8
-	}
 
 	left, lerr := filepath.Abs(paths[0])
 	right, rerr := filepath.Abs(paths[1])
@@ -183,13 +196,13 @@ func Run(args []string, stdout, stderr io.Writer, load Loader) int {
 	var report any
 	code := ExitSame
 	if li.IsDir() {
-		rep := CompareDirs(left, right, opt, load)
+		rep := CompareDirs(left, right, opt)
 		if rep.Summary.Total != rep.Summary.Identical {
 			code = ExitDiff
 		}
 		report = rep
 	} else {
-		rep := CompareFiles(left, right, load)
+		rep := CompareFiles(left, right)
 		if !rep.Identical {
 			code = ExitDiff
 		}
@@ -222,7 +235,7 @@ func statusName(s folder.Status) string {
 }
 
 // CompareDirs はディレクトリを比較してレポートを作る。
-func CompareDirs(left, right string, opt Options, load Loader) DirReport {
+func CompareDirs(left, right string, opt Options) DirReport {
 	rep := DirReport{Type: "directory", Left: left, Right: right, Items: []Item{}}
 	for _, it := range folder.Compare(left, right) {
 		rep.Summary.Total++
@@ -249,8 +262,8 @@ func CompareDirs(left, right string, opt Options, load Loader) DirReport {
 		}
 		if opt.Hunks && it.Status == folder.Different {
 			rel := filepath.FromSlash(it.Rel)
-			hunks, binary, err := fileHunks(filepath.Join(left, rel), filepath.Join(right, rel), load)
-			item.Hunks, item.Binary = hunks, binary
+			hunks, eol, binary, err := fileHunks(filepath.Join(left, rel), filepath.Join(right, rel))
+			item.Hunks, item.LineEndings, item.Binary = hunks, eol, binary
 			if err != nil {
 				item.Error = err.Error()
 			}
@@ -261,7 +274,7 @@ func CompareDirs(left, right string, opt Options, load Loader) DirReport {
 }
 
 // CompareFiles はファイル 2 つを比較してレポートを作る（行単位の差分付き）。
-func CompareFiles(left, right string, load Loader) FileReport {
+func CompareFiles(left, right string) FileReport {
 	rep := FileReport{Type: "file", Left: left, Right: right, Hunks: []Hunk{}}
 	rep.LeftInfo = fileInfo(left)
 	rep.RightInfo = fileInfo(right)
@@ -269,8 +282,8 @@ func CompareFiles(left, right string, load Loader) FileReport {
 	if rep.Identical {
 		return rep
 	}
-	hunks, binary, err := fileHunks(left, right, load)
-	rep.Binary = binary
+	hunks, eol, binary, err := fileHunks(left, right)
+	rep.LineEndings, rep.Binary = eol, binary
 	if hunks != nil {
 		rep.Hunks = hunks
 	}
@@ -288,24 +301,36 @@ func fileInfo(path string) *FileInfo {
 	return &FileInfo{Size: st.Size(), Modified: st.ModTime()}
 }
 
-func fileHunks(left, right string, load Loader) ([]Hunk, bool, error) {
+func fileHunks(left, right string) ([]Hunk, *LineEndings, bool, error) {
 	if isBinary(left) || isBinary(right) {
-		return nil, true, nil
+		return nil, nil, true, nil
 	}
-	a, err := load(left)
+	a, err := textfile.Load(left)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	b, err := load(right)
+	b, err := textfile.Load(right)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	res := diff.Compute(a, b, diff.Options{})
+	res := diff.Compute(a.Lines, b.Lines, diff.Options{})
 	hunks := make([]Hunk, 0, len(res.Blocks))
 	for _, blk := range res.Blocks {
-		hunks = append(hunks, Hunk{Left: side(a, blk.Left), Right: side(b, blk.Right)})
+		hunks = append(hunks, Hunk{Left: side(a.Lines, blk.Left), Right: side(b.Lines, blk.Right)})
 	}
-	return hunks, false, nil
+	return hunks, lineEndings(a, b, res.Rows), false, nil
+}
+
+func lineEndings(a, b *textfile.File, rows []diff.Row) *LineEndings {
+	d := textfile.CompareEOL(a, b, rows)
+	if !d.Any() {
+		return nil
+	}
+	return &LineEndings{
+		Left:           EOLInfo{d.Left.CRLF, d.Left.LF, a.TrailingNewline},
+		Right:          EOLInfo{d.Right.CRLF, d.Right.LF, b.TrailingNewline},
+		DifferentLines: d.Lines,
+	}
 }
 
 func side(lines []string, r diff.Range) Side {
@@ -330,26 +355,4 @@ func isBinary(path string) bool {
 		return false
 	}
 	return bytes.IndexByte(buf, 0) >= 0
-}
-
-// LoadUTF8 はファイルを UTF-8 として読み、行に分ける（CRLF・BOM・末尾改行に対応）。
-func LoadUTF8(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return SplitLines(string(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))), nil
-}
-
-// SplitLines はテキストを行の配列にする。
-func SplitLines(s string) []string {
-	if s == "" {
-		return []string{}
-	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	lines := strings.Split(s, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
 }
