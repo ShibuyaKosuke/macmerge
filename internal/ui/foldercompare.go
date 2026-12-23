@@ -3,10 +3,12 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -26,6 +28,12 @@ type folderCompare struct {
 	hideIdentical bool
 	selected      int // visible 内の行（無いとき -1）
 
+	// ダブルクリックの判定用
+	pressedAt  time.Time
+	pressedPos fyne.Position
+	pressedRow int
+	opening    bool // ボタンを離したら pressedRow の比較を開く
+
 	table    *widget.Table
 	status   *widget.Label
 	progress *widget.ProgressBarInfinite
@@ -41,11 +49,16 @@ func ShowFolderCompare(a fyne.App, left, right string) {
 	fv.rescan()
 }
 
-// cellLabel はダブルクリックでファイル比較を開けるラベル。
+// cellLabel はマウスの操作を表に伝えるラベル。クリックで選択、ダブルクリックで比較を開く。
+//
+// ラベルに DoubleTapped を持たせると、クリックをラベルが受け取ってしまい表の選択が働かない。
+// Tapped を足しても、ダブルクリックの判定を待つぶん選択が遅れ、すぐコピーのボタンを押すと
+// 間に合わない。そこで押した時点の通知だけを受け、ダブルクリックは folderCompare で判定する。
 type cellLabel struct {
 	widget.Label
-	row      int
-	onDouble func(row int)
+	id     widget.TableCellID
+	onDown func(id widget.TableCellID, pos fyne.Position)
+	onUp   func()
 }
 
 func newCellLabel() *cellLabel {
@@ -55,9 +68,15 @@ func newCellLabel() *cellLabel {
 	return l
 }
 
-func (l *cellLabel) DoubleTapped(*fyne.PointEvent) {
-	if l.onDouble != nil {
-		l.onDouble(l.row)
+func (l *cellLabel) MouseDown(e *desktop.MouseEvent) {
+	if e.Button == desktop.MouseButtonPrimary && l.onDown != nil {
+		l.onDown(l.id, e.AbsolutePosition)
+	}
+}
+
+func (l *cellLabel) MouseUp(e *desktop.MouseEvent) {
+	if e.Button == desktop.MouseButtonPrimary && l.onUp != nil {
+		l.onUp()
 	}
 }
 
@@ -89,8 +108,8 @@ func (fv *folderCompare) build() {
 		func() fyne.CanvasObject { return newCellLabel() },
 		func(id widget.TableCellID, o fyne.CanvasObject) {
 			l := o.(*cellLabel)
-			l.row = id.Row
-			l.onDouble = fv.openRow
+			l.id = id
+			l.onDown, l.onUp = fv.mouseDown, fv.mouseUp
 			if id.Row < 0 || id.Row >= len(fv.visible) {
 				l.SetText("")
 				return
@@ -192,6 +211,30 @@ func (fv *folderCompare) applyFilter() {
 	}
 	fv.status.SetText(fmt.Sprintf("相違 %d   左のみ %d   右のみ %d   同一 %d",
 		counts[folder.Different], counts[folder.LeftOnly], counts[folder.RightOnly], counts[folder.Identical]))
+}
+
+// mouseDown は 1 回目の押下でセルを選び、2 回目（ダブルクリック）なら 1 回目の行を開く準備をする。
+// 端で一部だけ見えている行は、選ぶと全体が見える位置までスクロールする。2 回目には別の行が
+// カーソルの下に来ていることがあるので、行ではなく画面上の位置で同じ場所かを判断する。
+func (fv *folderCompare) mouseDown(id widget.TableCellID, pos fyne.Position) {
+	const slop = 4
+	d := pos.Subtract(fv.pressedPos)
+	near := d.X >= -slop && d.X <= slop && d.Y >= -slop && d.Y <= slop
+	if near && time.Since(fv.pressedAt) <= fv.app.Driver().DoubleTapDelay() {
+		fv.pressedAt = time.Time{} // 3 回目を次のダブルクリックに数えない
+		fv.opening = true
+		return
+	}
+	fv.pressedAt, fv.pressedPos, fv.pressedRow = time.Now(), pos, id.Row
+	fv.table.Select(id)
+	fv.win.Canvas().Focus(fv.table) // 続けて矢印キーで動かせるようにする
+}
+
+func (fv *folderCompare) mouseUp() {
+	if fv.opening {
+		fv.opening = false
+		fv.openRow(fv.pressedRow)
+	}
 }
 
 func (fv *folderCompare) openRow(row int) {
