@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image/color"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -31,6 +32,15 @@ func themeColor(name fyne.ThemeColorName) color.Color {
 func textSize() float32 { return theme.TextSize() }
 
 func measure(s string) fyne.Size { return fyne.MeasureText(s, textSize(), monoStyle) }
+
+// redrawSoon は o をもう一度描く。ウィンドウが出る途中の描画は捨てられることがあるため。
+func redrawSoon(o fyne.CanvasObject) {
+	fyne.NewAnimation(200*time.Millisecond, func(done float32) {
+		if done == 1 {
+			o.Refresh()
+		}
+	}).Start()
+}
 
 // addShortcut はウィンドウにキーボードショートカットを登録する。
 func addShortcut(w fyne.Window, key fyne.KeyName, mod fyne.KeyModifier, f func()) {

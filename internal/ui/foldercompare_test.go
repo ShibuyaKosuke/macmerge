@@ -58,3 +58,30 @@ func TestFolderCopy(t *testing.T) {
 		t.Errorf("コピー後の比較結果 = %v, want 同一", got)
 	}
 }
+
+// 両側がフォルダへのリンクでも、中身を比較でき、リンク先にコピーされること
+func TestFolderCopyThroughLinks(t *testing.T) {
+	dir := t.TempDir()
+	left, right := filepath.Join(dir, "left"), filepath.Join(dir, "right")
+	for _, side := range []string{left, right} {
+		if err := os.Mkdir(side+"-real", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(side+"-real", side); err != nil {
+			t.Skip(err)
+		}
+	}
+	writeFile(t, filepath.Join(left, "f.txt"), "L")
+	writeFile(t, filepath.Join(right, "f.txt"), "R longer")
+	fv := openFolderTest(t, left, right)
+	if want := "相違 1   左のみ 0   右のみ 0   同一 0"; fv.status.Text != want {
+		t.Fatalf("status = %q", fv.status.Text)
+	}
+	fv.selected = 0
+	fv.confirmCopy(true)
+	pressDialog(t, fv.win, "Yes")
+	wantFile(t, right+"-real/f.txt", "L")
+	if got := fv.items[0].Status; got != folder.Identical {
+		t.Errorf("コピー後の比較結果 = %v, want 同一", got)
+	}
+}

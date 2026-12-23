@@ -93,6 +93,15 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 - ハンクの `start` は 1 始まりの行番号。`count` が 0 のときは「その行の前に挿入」の位置
 - バイナリファイルは `"binary": true` になり、`hunks` は付かない
 - 文字コード（Shift_JIS など）は自動判別して UTF-8 の JSON で出力
+- 文字コードや BOM に違いがあるファイルには `encodings` が付く（ディレクトリ比較では `--hunks` を付けたとき）
+
+```json
+"encodings": {
+  "left":  { "name": "UTF-8", "bom": true },
+  "right": { "name": "Shift_JIS", "bom": false }
+}
+```
+
 - 改行に違いがあるファイルには `lineEndings` が付く（ディレクトリ比較では `--hunks` を付けたとき）
 
 ```json
@@ -104,7 +113,7 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 ```
 
 `crlf` と `lf` はその改行コードの行数、`finalNewline` は最後の行が改行で終わっているか、`differentLines` は左右で対応する行のうち改行コードが違うものの数です。
-改行だけが違うファイルは、`hunks` は空ですが、`identical` は `false`、`status` は `different`、終了コードは `1` です。
+文字コード、BOM、改行だけが違うファイルは、`hunks` は空ですが、`identical` は `false`、`status` は `different`、終了コードは `1` です。
 
 ファイル同士の場合は `"type": "file"` で、`identical`・`leftInfo`・`rightInfo`・`hunks` を返します。
 
@@ -116,6 +125,7 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 - 違う行は黄色、片側にしかない行は灰色、行の中で違う部分はオレンジ
 - 左右どちらでも、その場で直接編集（入力するたびに差分も更新）。日本語入力の変換中の文字も、カーソルの位置に表示
 - 検索と置換（⌘F）。左右のうち、カーソルのある側が対象
+- 文字コードや BOM だけの違いは、差異の数には入れず、画面の上に 1 行で表示。差異をコピーしても、文字コードと BOM はコピー先のものを保つ
 - 改行だけの違い（CRLF と LF、最後の改行の有無）は、差異の数には入れず、画面の上に 1 行で表示。混在しているファイルでは、違う行の行末に `CRLF` `LF` の印を付け、「次の行へ」で移動
 - 「右の改行を左に合わせる」「左の改行を右に合わせる」で、文字を変えずに改行だけをそろえる
 - 長い行は横スクロール
@@ -175,6 +185,7 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 ### フォルダ比較
 
 - サブフォルダを含めて再帰的に比較（隠しファイル・隠しフォルダは除外）
+- 比較するフォルダは、シンボリックリンク（`/tmp` など）でもよい。フォルダの中にあるリンクはたどらず、一覧にも出さない
 - 結果を「同一 / 相違 / 左のみ / 右のみ」で色分け
 - ダブルクリック（または ⌘Return）でファイル比較を開く
 - 左右へのコピー（上書き前に確認。左右が同じファイルを指すときはコピーしない）
@@ -188,13 +199,14 @@ cmd/macmerge-cli/                GUI なしの JSON 出力コマンド
 internal/cli/                    JSON レポート作成・引数解析 ＋ テスト
 internal/diff/                   行差分（Myers 法）・行内差分 ＋ テスト
 internal/folder/                 フォルダ走査・比較・コピー ＋ テスト
-internal/textfile/               読み込み・文字コード判別・保存・改行コードの比較 ＋ テスト
+internal/textfile/               読み込み・文字コード判別・保存・文字コードと改行コードの比較 ＋ テスト
 internal/edit/                   テキスト編集の計算（位置・置き換え・検索） ＋ テスト
 internal/ui/start.go             起動画面（ファイル選択・ドラッグ＆ドロップ）
 internal/ui/filecompare.go       ファイル比較ウィンドウ（状態とマージ操作）
 internal/ui/editor.go            文字カーソル・キー入力・マウスでの選択
 internal/ui/findbar.go           検索と置換の欄
 internal/ui/findentry.go         その入力欄（日本語入力とショートカット）
+internal/ui/encbar.go            文字コードと BOM の違いの表示
 internal/ui/eolbar.go            改行の違いの表示と、改行をそろえるボタン
 internal/ui/history.go           編集の記録（元に戻す・やり直す）
 internal/ui/ime_darwin.go / .m   macOS の日本語入力（変換中の表示と候補ウィンドウの位置）
