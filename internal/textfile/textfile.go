@@ -60,12 +60,16 @@ var ErrNotLoaded = errors.New("読み込めなかったファイルのため、�
 // ErrChangedOnDisk は、読み込んだあとにディスク上のファイルが変更されていたときのエラー。
 var ErrChangedOnDisk = errors.New("開いたあとに、別のアプリで変更されています")
 
+// ErrBrokenLink は、リンク先の無いシンボリックリンクに保存しようとしたときのエラー。
+var ErrBrokenLink = errors.New("リンク先が見つからないリンクのため、保存できません")
+
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // File は読み込んだテキストファイル。
 type File struct {
 	Path            string
 	Exists          bool
+	IsLink          bool // シンボリックリンク（保存すると、リンク先のファイルが変わる）
 	Lines           []string
 	Enc             Encoding
 	BOM             bool // UTF-8 の BOM 付きか
@@ -76,6 +80,8 @@ type File struct {
 	// 触っていない行の改行コードが、保存で変わらないようにするため。
 	crlf []bool
 
+	doubt *Doubt // 文字コードを決めきれなかったとき（はっきりしていれば nil）
+
 	loadFailed bool              // 読み込みに失敗し、Lines が実際の中身を表していない
 	diskSum    [sha256.Size]byte // 最後に読み書きしたときのファイルの中身（Exists のときだけ有効）
 }
@@ -85,8 +91,13 @@ func (f *File) Loaded() bool { return !f.loadFailed }
 
 // Load はファイルを読み込む。存在しないパスは空のファイルとして扱う（フォルダ比較の「片側のみ」用）。
 // エラーのときも File を返すが、Loaded は false で、保存はできない。
-func Load(path string) (*File, error) {
+func Load(path string) (*File, error) { return loadWith(path, decode) }
+
+func loadWith(path string, decode func([]byte) (string, Encoding, bool, error)) (*File, error) {
 	f := &File{Path: path, TrailingNewline: true}
+	if info, err := os.Lstat(path); err == nil {
+		f.IsLink = info.Mode()&os.ModeSymlink != 0
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return f, nil
@@ -104,6 +115,7 @@ func Load(path string) (*File, error) {
 		return f, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	f.Enc, f.BOM = enc, bom
+	f.doubt = findDoubt(data, enc)
 
 	lines := strings.Split(text, "\n")
 	last := len(lines) - 1
@@ -151,19 +163,53 @@ func decode(data []byte) (string, Encoding, bool, error) {
 	if utf8.Valid(data) {
 		return string(data), UTF8, false, nil
 	}
-	// 日本語の文字コードを順に試し、元のバイト列に戻せるものを採用する
-	for _, enc := range []Encoding{ShiftJIS, EUCJP} {
-		s, err := enc.codec().NewDecoder().Bytes(data)
-		if err != nil || bytes.ContainsRune(s, utf8.RuneError) {
-			continue
-		}
-		back, err := enc.codec().NewEncoder().Bytes(s)
-		if err == nil && bytes.Equal(back, data) {
-			return string(s), enc, false, nil
-		}
+	// 日本語の文字コードのうち、元のバイト列に戻せるものを採用する。両方とも戻せるときは、自然に読めるほうにする
+	sjis, isSJIS := lossless(data, ShiftJIS)
+	euc, isEUC := lossless(data, EUCJP)
+	if isSJIS && isEUC {
+		enc, _ := guessJapanese(data)
+		isSJIS = enc == ShiftJIS
+	}
+	switch {
+	case isSJIS:
+		return sjis, ShiftJIS, false, nil
+	case isEUC:
+		return euc, EUCJP, false, nil
 	}
 	s, err := Latin1.codec().NewDecoder().Bytes(data)
 	return string(s), Latin1, false, err
+}
+
+// lossless は data を enc として読む。読めない文字があるか、元のバイト列に戻せないときは false を返す。
+func lossless(data []byte, enc Encoding) (string, bool) {
+	if enc == EUCJP && !maybeEUC(data) {
+		return "", false
+	}
+	s, err := enc.codec().NewDecoder().Bytes(data)
+	if err != nil || bytes.ContainsRune(s, utf8.RuneError) {
+		return "", false
+	}
+	back, err := enc.codec().NewEncoder().Bytes(s)
+	return string(s), err == nil && bytes.Equal(back, data)
+}
+
+// maybeEUC は、バイトの並びが EUC-JP としてありうるかを返す。大きな Shift_JIS のファイルを、すぐに除くため。
+func maybeEUC(data []byte) bool {
+	high := func(i int) bool { return i < len(data) && data[i] >= 0xA1 && data[i] <= 0xFE }
+	for i := 0; i < len(data); i++ {
+		switch b := data[i]; {
+		case b < 0x80:
+			continue
+		case b == 0x8F && high(i+1):
+			i++
+		case b != 0x8E && !high(i):
+			return false
+		}
+		if i++; !high(i) {
+			return false
+		}
+	}
+	return true
 }
 
 // decodeUTF16 は UTF-16 として読む。不正なデータは別の文字に置き換わってしまい、
@@ -374,6 +420,9 @@ func (f *File) encode() ([]byte, error) {
 	if f.loadFailed {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(f.Path), ErrNotLoaded)
 	}
+	if f.doubt != nil && f.doubt.touched(f.Lines) {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(f.Path), ErrDoubtfulEncoding)
+	}
 	text := f.Serialize()
 	if c := f.Enc.codec(); c != nil {
 		data, err := c.NewEncoder().Bytes([]byte(text))
@@ -395,6 +444,8 @@ func (f *File) write(data []byte) error {
 	path := f.Path
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real // シンボリックリンクを普通のファイルに置き換えず、リンク先に書く
+	} else if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%s: %w", filepath.Base(path), ErrBrokenLink)
 	}
 	tmp := path + ".macmerge-tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {

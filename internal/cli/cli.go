@@ -51,6 +51,11 @@ type Options struct {
 type FileInfo struct {
 	Size     int64     `json:"size"`
 	Modified time.Time `json:"modified"`
+
+	// ディレクトリ比較で、ファイル以外のものやリンクのときだけ出力する
+	Kind    string `json:"kind,omitempty"`    // directory | broken（開けないリンク）
+	Link    string `json:"link,omitempty"`    // リンクに書かれているリンク先
+	ViaLink bool   `json:"viaLink,omitempty"` // 途中のディレクトリがリンク
 }
 
 // Side はハンクの片側。Start は 1 始まりの行番号、Count が 0 のときは Start の行の前に挿入される位置。
@@ -269,12 +274,12 @@ func CompareDirs(left, right string, opt Options) DirReport {
 
 		item := Item{Path: it.Rel, Status: statusName(it.Status)}
 		if it.HasLeft {
-			item.Left = &FileInfo{Size: it.LeftSize, Modified: it.LeftTime}
+			item.Left = itemInfo(it.Left, it.LeftSize, it.LeftTime)
 		}
 		if it.HasRight {
-			item.Right = &FileInfo{Size: it.RightSize, Modified: it.RightTime}
+			item.Right = itemInfo(it.Right, it.RightSize, it.RightTime)
 		}
-		if opt.Hunks && it.Status == folder.Different {
+		if opt.Hunks && it.Status == folder.Different && it.Left.Kind == folder.File && it.Right.Kind == folder.File {
 			rel := filepath.FromSlash(it.Rel)
 			d, err := compareText(filepath.Join(left, rel), filepath.Join(right, rel))
 			item.Hunks, item.Encodings, item.LineEndings, item.Binary = d.hunks, d.enc, d.eol, d.binary
@@ -305,6 +310,11 @@ func CompareFiles(left, right string) FileReport {
 		rep.Error = err.Error()
 	}
 	return rep
+}
+
+func itemInfo(e folder.Entry, size int64, mod time.Time) *FileInfo {
+	kind := map[folder.Kind]string{folder.Folder: "directory", folder.Broken: "broken"}[e.Kind]
+	return &FileInfo{Size: size, Modified: mod, Kind: kind, Link: e.Link, ViaLink: e.Via}
 }
 
 func fileInfo(path string) *FileInfo {
