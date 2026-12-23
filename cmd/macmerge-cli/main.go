@@ -8,9 +8,8 @@ import (
 	"os"
 
 	"github.com/ShibuyaKosuke/macmerge/internal/cli"
-	"github.com/ShibuyaKosuke/macmerge/internal/textfile"
 )
 
 func main() {
-	os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr, textfile.LoadLines))
+	os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
 }

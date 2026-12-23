@@ -83,17 +83,6 @@ type File struct {
 // Loaded は中身を正しく読み込めたか（編集・保存してよいか）を返す。
 func (f *File) Loaded() bool { return !f.loadFailed }
 
-// LineEnding は改行コードの表示名。
-func (f *File) LineEnding() string {
-	if f.crlf != nil {
-		return "CRLF と LF が混在"
-	}
-	if f.CRLF {
-		return "CRLF"
-	}
-	return "LF"
-}
-
 // Load はファイルを読み込む。存在しないパスは空のファイルとして扱う（フォルダ比較の「片側のみ」用）。
 // エラーのときも File を返すが、Loaded は false で、保存はできない。
 func Load(path string) (*File, error) {
@@ -421,13 +410,4 @@ func (f *File) write(data []byte) error {
 	f.Exists = true
 	f.diskSum = sha256.Sum256(data)
 	return nil
-}
-
-// LoadLines は文字コードを判別して行の配列を返す（CLI 用）。
-func LoadLines(path string) ([]string, error) {
-	f, err := Load(path)
-	if err != nil {
-		return nil, err
-	}
-	return f.Lines, nil
 }

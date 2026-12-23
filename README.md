@@ -93,6 +93,18 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 - ハンクの `start` は 1 始まりの行番号。`count` が 0 のときは「その行の前に挿入」の位置
 - バイナリファイルは `"binary": true` になり、`hunks` は付かない
 - 文字コード（Shift_JIS など）は自動判別して UTF-8 の JSON で出力
+- 改行に違いがあるファイルには `lineEndings` が付く（ディレクトリ比較では `--hunks` を付けたとき）
+
+```json
+"lineEndings": {
+  "left":  { "crlf": 3, "lf": 9, "finalNewline": true },
+  "right": { "crlf": 0, "lf": 12, "finalNewline": true },
+  "differentLines": 3
+}
+```
+
+`crlf` と `lf` はその改行コードの行数、`finalNewline` は最後の行が改行で終わっているか、`differentLines` は左右で対応する行のうち改行コードが違うものの数です。
+改行だけが違うファイルは、`hunks` は空ですが、`identical` は `false`、`status` は `different`、終了コードは `1` です。
 
 ファイル同士の場合は `"type": "file"` で、`identical`・`leftInfo`・`rightInfo`・`hunks` を返します。
 
@@ -104,10 +116,12 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 - 違う行は黄色、片側にしかない行は灰色、行の中で違う部分はオレンジ
 - 左右どちらでも、その場で直接編集（入力するたびに差分も更新）。日本語入力の変換中の文字も、カーソルの位置に表示
 - 検索と置換（⌘F）。左右のうち、カーソルのある側が対象
+- 改行だけの違い（CRLF と LF、最後の改行の有無）は、差異の数には入れず、画面の上に 1 行で表示。混在しているファイルでは、違う行の行末に `CRLF` `LF` の印を付け、「次の行へ」で移動
+- 「右の改行を左に合わせる」「左の改行を右に合わせる」で、文字を変えずに改行だけをそろえる
 - 長い行は横スクロール
 - 右端の差異マップ（クリックでその差異へ移動）
 - 下の詳細ペインで、カーソルのある行を左右並べて表示（400 文字を超える行は、違う部分のまわりだけ）
-- 差異ごとに左右へコピー（各差異の先頭行にある中央の矢印ボタン）、全部まとめてコピー
+- 差異ごとに左右へコピー（各差異の先頭行にある中央の矢印ボタン）、全部まとめてコピー。コピーするのは文字だけで、改行コードはコピー先のものを保つ
 - 元に戻す・やり直す（1,000 回まで。入力もコピーも対象で、続けて打った文字はまとめて戻る）、左右それぞれ保存
 - 未保存のまま閉じる・再読み込みするときは確認
 - 比較中に別のアプリがファイルを変更していたら、保存する前に確認（別ファイルに保存・変更後の内容を読み込む・上書き保存）
@@ -174,13 +188,14 @@ cmd/macmerge-cli/                GUI なしの JSON 出力コマンド
 internal/cli/                    JSON レポート作成・引数解析 ＋ テスト
 internal/diff/                   行差分（Myers 法）・行内差分 ＋ テスト
 internal/folder/                 フォルダ走査・比較・コピー ＋ テスト
-internal/textfile/               読み込み・文字コード判別・保存
+internal/textfile/               読み込み・文字コード判別・保存・改行コードの比較 ＋ テスト
 internal/edit/                   テキスト編集の計算（位置・置き換え・検索） ＋ テスト
 internal/ui/start.go             起動画面（ファイル選択・ドラッグ＆ドロップ）
 internal/ui/filecompare.go       ファイル比較ウィンドウ（状態とマージ操作）
 internal/ui/editor.go            文字カーソル・キー入力・マウスでの選択
 internal/ui/findbar.go           検索と置換の欄
 internal/ui/findentry.go         その入力欄（日本語入力とショートカット）
+internal/ui/eolbar.go            改行の違いの表示と、改行をそろえるボタン
 internal/ui/history.go           編集の記録（元に戻す・やり直す）
 internal/ui/ime_darwin.go / .m   macOS の日本語入力（変換中の表示と候補ウィンドウの位置）
 internal/ui/rowwidget.go         差分 1 行を描くカスタムウィジェット

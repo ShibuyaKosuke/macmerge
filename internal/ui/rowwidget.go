@@ -76,6 +76,8 @@ type sideObjs struct {
 	sel    *canvas.Rectangle   // 選択範囲
 	under  *canvas.Rectangle   // 変換中の文字列の下線
 	caret  *canvas.Rectangle
+	tagBox *canvas.Rectangle // 行末の改行コードの印
+	tag    *canvas.Text
 }
 
 func newSide() sideObjs {
@@ -91,7 +93,11 @@ func newSide() sideObjs {
 		sel:   canvas.NewRectangle(color.Transparent),
 		under: canvas.NewRectangle(color.Transparent),
 		caret: canvas.NewRectangle(color.Transparent),
+
+		tagBox: canvas.NewRectangle(color.Transparent), tag: t(),
 	}
+	s.tagBox.StrokeWidth, s.tagBox.CornerRadius = 1, 3
+	s.tag.Alignment = fyne.TextAlignCenter
 	s.num.Alignment = fyne.TextAlignTrailing
 	return s
 }
@@ -101,7 +107,7 @@ func (s *sideObjs) objects() []fyne.CanvasObject {
 	for _, m := range s.marks {
 		objs = append(objs, m)
 	}
-	return append(objs, s.sel, s.num, s.text, s.under, s.caret)
+	return append(objs, s.sel, s.num, s.text, s.tagBox, s.tag, s.under, s.caret)
 }
 
 type rowRenderer struct {
@@ -299,6 +305,29 @@ func (rr *rowRenderer) layoutSide(s *sideObjs, left bool, x, w, h float32, line 
 	cx := l.colX(col) - e.hscroll
 	show := hasCaret && e.focused && cx >= -1 && cx <= avail+2
 	box(s.caret, themeColor(theme.ColorNameForeground), tx+cx-1, 0, pick[float32](show, 2, 0), h)
+
+	s.layoutTag(fc.eol.tag(rr.w.row, left), tx, l.width()-e.hscroll, avail, h, pick(show, cx, -1))
+}
+
+// layoutTag は、改行コードの印を文字のすぐ後ろに置く。長い行では、見落とさないように右端に重ねる。
+// caretX は文字カーソルの横位置（無ければ負）。印がカーソルに重なるときは、入力の邪魔なので出さない。
+func (s *sideObjs) layoutTag(tag string, x, textEnd, avail, h, caretX float32) {
+	const gap = 6
+	size := textSize() * 0.75
+	w := fyne.MeasureText(tag, size, monoStyle).Width + 8
+	at := max(min(textEnd+gap, avail-w), 0)
+	if tag == "" || caretX > at-2 {
+		s.tagBox.Hide()
+		s.tag.Hide()
+		return
+	}
+	s.tag.Text, s.tag.TextSize, s.tag.Color = tag, size, themeColor(theme.ColorNameForeground)
+	s.tagBox.FillColor, s.tagBox.StrokeColor = themeColor(theme.ColorNameBackground), themeColor(theme.ColorNamePrimary)
+	th := s.tag.MinSize().Height
+	s.tagBox.Move(fyne.NewPos(x+at, (h-th)/2))
+	s.tagBox.Resize(fyne.NewSize(w, th))
+	s.tag.Move(fyne.NewPos(x+at, (h-th)/2))
+	s.tag.Resize(fyne.NewSize(w, th))
 }
 
 // layoutMarks は、見つかったところに印を置く。place は、見えないところの印なら false を返す。

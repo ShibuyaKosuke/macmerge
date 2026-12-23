@@ -43,6 +43,7 @@ type fileCompare struct {
 
 	list             *editor
 	find             *findBar
+	eol              *eolBar
 	overview         *overviewBar
 	detailL, detailR *widget.RichText
 	shownL, shownR   *detail // 詳細ペインに今出している内容
@@ -83,6 +84,8 @@ func (fc *fileCompare) build() {
 			fc.win.Canvas().Focus(fc.list)
 		}
 	}
+
+	fc.eol = newEOLBar(fc, do)
 
 	// ヘッダー（左右のパス・文字コード・保存ボタン）
 	fc.headL, fc.headR = widget.NewLabel(""), widget.NewLabel("")
@@ -128,7 +131,7 @@ func (fc *fileCompare) build() {
 	fc.status = widget.NewLabel("")
 
 	fc.win.SetContent(container.NewBorder(
-		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.find.box),
+		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.eol.box, fc.find.box),
 		container.NewVBox(widget.NewSeparator(), detail, widget.NewSeparator(), fc.status),
 		nil, fc.overview,
 		fc.list,
@@ -424,6 +427,7 @@ func (fc *fileCompare) texts(r diff.Row) (lt string, lok bool, rt string, rok bo
 
 func (fc *fileCompare) refreshAll() {
 	fc.syncDirty()
+	fc.eol.sync() // 行末の印は、この結果をもとに描く
 	fc.list.Refresh()
 	fc.overview.Refresh()
 	fc.updateHeader()
@@ -470,6 +474,8 @@ func (fc *fileCompare) updateStatus() {
 	switch {
 	case fc.unreadable != "":
 		fc.status.SetText(fc.unreadable)
+	case n == 0 && fc.eol.diff.Any():
+		fc.status.SetText("文字の差異はありません（改行に違いがあります）")
 	case n == 0:
 		fc.status.SetText("✓ 差異はありません")
 	case fc.current < 0:
@@ -671,8 +677,8 @@ func (fc *fileCompare) copyBlock(b int, toRight bool) {
 }
 
 func (fc *fileCompare) copyAll(toRight bool) {
-	if !fc.editable() {
-		return
+	if !fc.editable() || slices.Equal(fc.lines(true), fc.lines(false)) {
+		return // 文字が同じなら、写すものは無い（改行コードはコピーでは変えない）
 	}
 	fc.change(!toRight, 0, len(fc.lines(!toRight)), fc.lines(toRight), fc.caret, typeOther)
 }
