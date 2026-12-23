@@ -25,6 +25,7 @@ func (o *overviewBar) Tapped(e *fyne.PointEvent) {
 	if total == 0 || h <= 0 {
 		return
 	}
+	o.fc.list.commitComposing()
 	o.fc.jumpNear(int(e.Position.Y / h * float32(total)))
 }
 

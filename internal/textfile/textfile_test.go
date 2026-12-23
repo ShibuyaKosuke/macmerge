@@ -242,3 +242,111 @@ func TestSaveCopyNeverOverwrites(t *testing.T) {
 		}
 	}
 }
+
+// 改行コードが混在していても、編集していない行の改行コードは変わらないこと
+func TestMixedLineEndings(t *testing.T) {
+	const in = "a\r\nb\nc\r\nd\ne"
+	path := writeTemp(t, []byte(in))
+	load := func() *File {
+		f, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	if got := load().LineEnding(); got != "CRLF と LF が混在" {
+		t.Errorf("LineEnding = %q", got)
+	}
+	cases := []struct {
+		name       string
+		start, end int
+		lines      []string
+		want       string
+	}{
+		{"変えない", 0, 0, nil, in},
+		{"1行だけ直す", 1, 2, []string{"B"}, "a\r\nB\nc\r\nd\ne"},
+		{"行を分ける", 2, 3, []string{"c1", "c2"}, "a\r\nb\nc1\r\nc2\r\nd\ne"},
+		{"行をつなぐ", 0, 2, []string{"ab"}, "ab\nc\r\nd\ne"},
+		{"行を消す", 1, 3, nil, "a\r\nd\ne"},
+		{"先頭に足す", 0, 0, []string{"0"}, "0\r\na\r\nb\nc\r\nd\ne"},
+		{"すべて消す", 0, 5, nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := load()
+			old := f.Replace(c.start, c.end, Chunk{Lines: c.lines})
+			if got := f.Serialize(); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+			f.Replace(c.start, c.start+len(c.lines), old)
+			if got := f.Serialize(); got != in {
+				t.Errorf("元に戻したあと: %q", got)
+			}
+		})
+	}
+}
+
+// 改行コードがそろっているファイルでは、増やした行も同じ改行コードになること
+func TestReplaceKeepsLineEnding(t *testing.T) {
+	for _, nl := range []string{"\n", "\r\n"} {
+		f, err := Load(writeTemp(t, []byte("a"+nl+"b"+nl)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Replace(1, 1, Chunk{Lines: []string{"x", "y"}})
+		if got, want := f.Serialize(), "a"+nl+"x"+nl+"y"+nl+"b"+nl; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+// 行の途中や末尾の単独の CR は、改行ではないのでそのまま残すこと
+func TestLoneCRIsKept(t *testing.T) {
+	for _, s := range []string{"a\rb\n", "a\r\nb\r", "a\r\r\nb\r\n", "\r"} {
+		f, err := Load(writeTemp(t, []byte(s)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Serialize(); got != s {
+			t.Errorf("got %q, want %q", got, s)
+		}
+	}
+}
+
+// シンボリックリンクを保存しても、リンクのまま、リンク先が更新されること
+func TestSaveThroughSymlink(t *testing.T) {
+	target := writeTemp(t, []byte("old\n"))
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	f, err := Load(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Replace(0, 1, Chunk{Lines: []string{"new"}})
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, target); string(got) != "new\n" {
+		t.Errorf("リンク先 = %q", got)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Error("リンクが普通のファイルに置き換わった")
+	}
+}
+
+// Mac の日本語入力が出す記号も、Shift_JIS や EUC-JP のファイルに保存できること
+func TestNormalizeForJapaneseEncodings(t *testing.T) {
+	const typed = "10〜20 −5 ‖ — ¢£¬ ～"
+	for _, enc := range []Encoding{ShiftJIS, EUCJP} {
+		f := &File{Path: filepath.Join(t.TempDir(), "f"), Enc: enc, TrailingNewline: true}
+		f.Lines = []string{f.Normalize(typed)}
+		if err := f.Save(); err != nil {
+			t.Errorf("%v: %v", enc, err)
+		}
+	}
+	if got := (&File{}).Normalize(typed + "\x00"); got != typed {
+		t.Errorf("UTF-8 では変えない: %q", got)
+	}
+}

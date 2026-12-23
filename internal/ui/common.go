@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image/color"
-	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -30,8 +29,6 @@ func themeColor(name fyne.ThemeColorName) color.Color {
 func textSize() float32 { return theme.TextSize() }
 
 func measure(s string) fyne.Size { return fyne.MeasureText(s, textSize(), monoStyle) }
-
-func expandTabs(s string) string { return strings.ReplaceAll(s, "\t", "    ") }
 
 // addShortcut はウィンドウにキーボードショートカットを登録する。
 func addShortcut(w fyne.Window, key fyne.KeyName, mod fyne.KeyModifier, f func()) {

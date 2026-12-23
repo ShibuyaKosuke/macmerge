@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -68,8 +69,12 @@ type File struct {
 	Lines           []string
 	Enc             Encoding
 	BOM             bool // UTF-8 の BOM 付きか
-	CRLF            bool
+	CRLF            bool // 改行コード（混在しているときは多いほう）
 	TrailingNewline bool
+
+	// 改行コードが混在しているときだけ、行ごとに CRLF かどうかを持つ（混在していなければ nil）。
+	// 触っていない行の改行コードが、保存で変わらないようにするため。
+	crlf []bool
 
 	loadFailed bool              // 読み込みに失敗し、Lines が実際の中身を表していない
 	diskSum    [sha256.Size]byte // 最後に読み書きしたときのファイルの中身（Exists のときだけ有効）
@@ -80,6 +85,9 @@ func (f *File) Loaded() bool { return !f.loadFailed }
 
 // LineEnding は改行コードの表示名。
 func (f *File) LineEnding() string {
+	if f.crlf != nil {
+		return "CRLF と LF が混在"
+	}
 	if f.CRLF {
 		return "CRLF"
 	}
@@ -108,16 +116,25 @@ func Load(path string) (*File, error) {
 	}
 	f.Enc, f.BOM = enc, bom
 
-	if strings.Contains(text, "\r\n") {
-		f.CRLF = true
-		text = strings.ReplaceAll(text, "\r\n", "\n")
-	}
 	lines := strings.Split(text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-		f.TrailingNewline = true
+	last := len(lines) - 1
+	crlf := make([]bool, last) // 最後の要素の後ろに改行は無い
+	n := 0
+	for i := range crlf {
+		if s, ok := strings.CutSuffix(lines[i], "\r"); ok {
+			lines[i], crlf[i] = s, true
+			n++
+		}
+	}
+	f.CRLF = n > 0 && n*2 >= last
+	f.TrailingNewline = lines[last] == ""
+	if f.TrailingNewline {
+		lines = lines[:last]
 	} else {
-		f.TrailingNewline = false
+		crlf = append(crlf, f.CRLF)
+	}
+	if n > 0 && n < last {
+		f.crlf = crlf
 	}
 	f.Lines = lines
 	return f, nil
@@ -179,13 +196,102 @@ func (f *File) Serialize() string {
 	if len(f.Lines) == 0 {
 		return ""
 	}
-	nl := "\n"
-	if f.CRLF {
-		nl = "\r\n"
+	var b strings.Builder
+	for i, s := range f.Lines {
+		b.WriteString(s)
+		if i == len(f.Lines)-1 && !f.TrailingNewline {
+			break
+		}
+		if f.crlfAt(i) {
+			b.WriteByte('\r')
+		}
+		b.WriteByte('\n')
 	}
-	s := strings.Join(f.Lines, nl)
-	if f.TrailingNewline {
-		s += nl
+	return b.String()
+}
+
+func (f *File) crlfAt(i int) bool {
+	if f.crlf != nil {
+		return f.crlf[i]
+	}
+	return f.CRLF
+}
+
+// Chunk は連続した行と、その改行コード。
+type Chunk struct {
+	Lines []string
+	crlf  []bool // nil なら、入れる場所に合わせて決める
+}
+
+// Chunk は [start, end) の行を取り出す。
+func (f *File) Chunk(start, end int) Chunk {
+	c := Chunk{Lines: slices.Clone(f.Lines[start:end]), crlf: make([]bool, end-start)}
+	for i := range c.crlf {
+		c.crlf[i] = f.crlfAt(start + i)
+	}
+	return c
+}
+
+// Replace は [start, end) の行を c に置き換え、置き換える前の行を返す。
+// 返した Chunk を同じ場所に入れ直せば、改行コードも含めて元に戻る。
+// 行を変えるときは、行ごとの改行コードがずれないように必ずこれを使う。
+func (f *File) Replace(start, end int, c Chunk) Chunk {
+	old := f.Chunk(start, end)
+	crlf := c.crlf
+	if crlf == nil {
+		crlf = f.inheritCRLF(start, old, len(c.Lines))
+	}
+	if f.crlf == nil && slices.Contains(crlf, !f.CRLF) {
+		f.crlf = slices.Repeat([]bool{f.CRLF}, len(f.Lines))
+	}
+	if f.crlf != nil {
+		f.crlf = slices.Replace(f.crlf, start, end, crlf...)
+	}
+	f.Lines = slices.Replace(f.Lines, start, end, c.Lines...)
+	return old
+}
+
+// inheritCRLF は、old を n 行に置き換えるときの改行コードを決める。
+// 残る行は元のまま、増えた行はすぐ上の行（無ければ下の行）に合わせる。
+func (f *File) inheritCRLF(start int, old Chunk, n int) []bool {
+	out := make([]bool, n)
+	for i := range out {
+		switch {
+		case i < len(old.crlf):
+			out[i] = old.crlf[i]
+		case i > 0:
+			out[i] = out[i-1]
+		case start > 0:
+			out[i] = f.crlfAt(start - 1)
+		case start < len(f.Lines):
+			out[i] = f.crlfAt(start)
+		default:
+			out[i] = f.CRLF
+		}
+	}
+	if n > 0 && n < len(old.crlf) { // 行をつないだときは、最後の行の改行が残る
+		out[n-1] = old.crlf[len(old.crlf)-1]
+	}
+	return out
+}
+
+// macToWindows は、Mac の日本語入力が使う文字と、Shift_JIS などで同じ文字にあたるものの対応。
+// 見た目は同じでも Unicode の番号が違い、そのままでは保存できない。
+var macToWindows = strings.NewReplacer(
+	"\u301C", "\uFF5E", // 〜 波ダッシュ
+	"\u2212", "\uFF0D", // − マイナス
+	"\u2016", "\u2225", // ‖ 二重線
+	"\u2014", "\u2015", // — ダッシュ
+	"\u00A2", "\uFFE0", // ¢
+	"\u00A3", "\uFFE1", // £
+	"\u00AC", "\uFFE2", // ¬
+)
+
+// Normalize は、入力や貼り付けの文字列を、このファイルに保存できる形にそろえる。
+func (f *File) Normalize(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "") // NUL があると、次に開くときバイナリとみなされる
+	if f.Enc == ShiftJIS || f.Enc == EUCJP {
+		s = macToWindows.Replace(s)
 	}
 	return s
 }
@@ -287,14 +393,18 @@ func (f *File) write(data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
 		return err
 	}
-	tmp := f.Path + ".macmerge-tmp"
+	path := f.Path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real // シンボリックリンクを普通のファイルに置き換えず、リンク先に書く
+	}
+	tmp := path + ".macmerge-tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	if info, err := os.Stat(f.Path); err == nil {
+	if info, err := os.Stat(path); err == nil {
 		_ = os.Chmod(tmp, info.Mode().Perm())
 	}
-	if err := os.Rename(tmp, f.Path); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

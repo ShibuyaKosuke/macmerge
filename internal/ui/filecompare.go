@@ -4,23 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"sort"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/ShibuyaKosuke/macmerge/internal/diff"
+	"github.com/ShibuyaKosuke/macmerge/internal/edit"
 	"github.com/ShibuyaKosuke/macmerge/internal/folder"
 	"github.com/ShibuyaKosuke/macmerge/internal/textfile"
 )
-
-type snapshot struct {
-	left, right           []string
-	leftDirty, rightDirty bool
-}
 
 // fileCompare はファイル比較ウィンドウ 1 つ分の状態。
 type fileCompare struct {
@@ -31,17 +31,24 @@ type fileCompare struct {
 	opts                  diff.Options
 	current, selected     int // 現在の差異ブロック・選択行（無いとき -1）
 	leftDirty, rightDirty bool
-	undo                  []snapshot
+	sideL, sideR          side // 左右それぞれの内容の版
+	lastRev               int
+	undo, redo            []change
+	caret                 caret
+	slow                  bool // 全体の比較に時間がかかるので、入力のたびには行わない
+	gen                   int  // 比較結果が古くなったことを見分ける番号
+	rescan                *time.Timer
 	unreadable            string // 読み込めず比較できないときの説明（比較できるときは空）
 	askingL, askingR      bool   // 「ファイルが変更されています」の確認を表示中か
 
-	list             *widget.List
+	list             *editor
 	overview         *overviewBar
 	detailL, detailR *widget.RichText
+	shownL, shownR   *detail // 詳細ペインに今出している内容
 	status           *widget.Label
 	headL, headR     *widget.Label
 	saveL, saveR     *widget.Button
-	undoBtn          *widget.Button
+	undoBtn, redoBtn *widget.Button
 	mergeBtns        []*widget.Button // コピー操作のボタン
 }
 
@@ -53,48 +60,60 @@ func ShowFileCompare(a fyne.App, leftPath, rightPath string) {
 	fc.reload()
 	fc.win.Resize(fyne.NewSize(1200, 800))
 	fc.win.Show()
+	fc.win.Canvas().Focus(fc.list) // すぐに入力できるようにする
+	// ウィンドウが出る途中の描画は捨てられることがあるので、カーソルが見えるようにもう一度描く
+	fyne.NewAnimation(200*time.Millisecond, func(done float32) {
+		if done == 1 {
+			fc.list.Refresh()
+		}
+	}).Start()
 }
 
 func (fc *fileCompare) build() {
-	fc.list = widget.NewList(
-		func() int { return len(fc.result.Rows) },
-		func() fyne.CanvasObject { return newRowWidget(fc) },
-		func(id widget.ListItemID, o fyne.CanvasObject) { o.(*rowWidget).setRow(id) },
-	)
-	fc.list.OnSelected = func(id widget.ListItemID) { fc.selectRow(id) }
+	fc.list = newEditor(fc)
 	fc.overview = newOverviewBar(fc)
+
+	// ボタンやショートカットの操作は、変換中の文字列を確定してから行い、終わったら入力に戻る
+	do := func(f func()) func() {
+		return func() {
+			fc.list.commitComposing()
+			f()
+			fc.win.Canvas().Focus(fc.list)
+		}
+	}
 
 	// ヘッダー（左右のパス・文字コード・保存ボタン）
 	fc.headL, fc.headR = widget.NewLabel(""), widget.NewLabel("")
 	fc.headL.Truncation = fyne.TextTruncateEllipsis
 	fc.headR.Truncation = fyne.TextTruncateEllipsis
-	fc.saveL = widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), func() { fc.save(true) })
-	fc.saveR = widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), func() { fc.save(false) })
+	fc.saveL = widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), do(func() { fc.save(true) }))
+	fc.saveR = widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), do(func() { fc.save(false) }))
 	header := container.NewGridWithColumns(2,
 		container.NewBorder(nil, nil, nil, fc.saveL, fc.headL),
 		container.NewBorder(nil, nil, nil, fc.saveR, fc.headR),
 	)
 
 	// ツールバー（ショートカットは WinMerge に合わせて ⌥+矢印）
-	fc.undoBtn = widget.NewButtonWithIcon("元に戻す", theme.ContentUndoIcon(), fc.undoLast)
-	ws := widget.NewCheck("空白を無視", func(b bool) { fc.opts.IgnoreWhitespace = b; fc.recompute(); fc.refreshAll() })
-	cs := widget.NewCheck("大文字/小文字を無視", func(b bool) { fc.opts.IgnoreCase = b; fc.recompute(); fc.refreshAll() })
+	fc.undoBtn = widget.NewButtonWithIcon("元に戻す", theme.ContentUndoIcon(), do(fc.undoLast))
+	fc.redoBtn = widget.NewButtonWithIcon("やり直す", theme.ContentRedoIcon(), do(fc.redoLast))
+	ws := widget.NewCheck("空白を無視", func(b bool) { fc.opts.IgnoreWhitespace = b; do(fc.optionsChanged)() })
+	cs := widget.NewCheck("大文字/小文字を無視", func(b bool) { fc.opts.IgnoreCase = b; do(fc.optionsChanged)() })
 	fc.mergeBtns = []*widget.Button{
-		widget.NewButtonWithIcon("右へ", theme.NavigateNextIcon(), func() { fc.copyCurrent(true) }),
-		widget.NewButtonWithIcon("左へ", theme.NavigateBackIcon(), func() { fc.copyCurrent(false) }),
-		widget.NewButton("すべて右へ", func() { fc.copyAll(true) }),
-		widget.NewButton("すべて左へ", func() { fc.copyAll(false) }),
+		widget.NewButtonWithIcon("右へ", theme.NavigateNextIcon(), do(func() { fc.copyCurrent(true) })),
+		widget.NewButtonWithIcon("左へ", theme.NavigateBackIcon(), do(func() { fc.copyCurrent(false) })),
+		widget.NewButton("すべて右へ", do(func() { fc.copyAll(true) })),
+		widget.NewButton("すべて左へ", do(func() { fc.copyAll(false) })),
 	}
 	toolbar := container.NewHBox(
-		widget.NewButtonWithIcon("前の差異", theme.MoveUpIcon(), fc.prev),
-		widget.NewButtonWithIcon("次の差異", theme.MoveDownIcon(), fc.next),
+		widget.NewButtonWithIcon("前の差異", theme.MoveUpIcon(), do(fc.prev)),
+		widget.NewButtonWithIcon("次の差異", theme.MoveDownIcon(), do(fc.next)),
 		widget.NewSeparator(),
 		fc.mergeBtns[0], fc.mergeBtns[1], fc.mergeBtns[2], fc.mergeBtns[3],
-		fc.undoBtn,
+		fc.undoBtn, fc.redoBtn,
 		widget.NewSeparator(),
 		ws, cs,
 		layout.NewSpacer(),
-		widget.NewButtonWithIcon("再読み込み", theme.ViewRefreshIcon(), fc.confirmReload),
+		widget.NewButtonWithIcon("再読み込み", theme.ViewRefreshIcon(), do(fc.confirmReload)),
 	)
 
 	// 下部の詳細ペイン（選択行を全文表示）
@@ -112,20 +131,39 @@ func (fc *fileCompare) build() {
 		fc.list,
 	))
 
+	fc.list.addShortcuts()
 	alt, cmd := fyne.KeyModifierAlt, fyne.KeyModifierShortcutDefault
-	addShortcut(fc.win, fyne.KeyUp, alt, fc.prev)
-	addShortcut(fc.win, fyne.KeyDown, alt, fc.next)
-	addShortcut(fc.win, fyne.KeyRight, alt, func() { fc.copyCurrent(true) })
-	addShortcut(fc.win, fyne.KeyLeft, alt, func() { fc.copyCurrent(false) })
-	addShortcut(fc.win, fyne.KeyHome, alt, func() { fc.goTo(0) })
-	addShortcut(fc.win, fyne.KeyEnd, alt, func() { fc.goTo(len(fc.result.Blocks) - 1) })
-	addShortcut(fc.win, fyne.KeyZ, cmd, fc.undoLast)
-	addShortcut(fc.win, fyne.KeyS, cmd, fc.saveAll)
-	addShortcut(fc.win, fyne.KeyR, cmd, fc.confirmReload)
-	addShortcut(fc.win, fyne.KeyW, cmd, fc.tryClose)
+	fc.shortcut(fyne.KeyUp, alt, fc.prev)
+	fc.shortcut(fyne.KeyDown, alt, fc.next)
+	fc.shortcut(fyne.KeyRight, alt, func() { fc.copyCurrent(true) })
+	fc.shortcut(fyne.KeyLeft, alt, func() { fc.copyCurrent(false) })
+	fc.shortcut(fyne.KeyHome, alt, func() { fc.goTo(0) })
+	fc.shortcut(fyne.KeyEnd, alt, func() { fc.goTo(len(fc.result.Blocks) - 1) })
+	fc.shortcut(fyne.KeyZ, cmd|fyne.KeyModifierShift, fc.redoLast)
+	fc.shortcut(fyne.KeyS, cmd, fc.saveAll)
+	fc.shortcut(fyne.KeyR, cmd, fc.confirmReload)
+	fc.shortcut(fyne.KeyW, cmd, fc.tryClose)
+	// ⌘Z と ⌘Y は、Fyne が専用のショートカットとして送ってくる
+	fc.register(&fyne.ShortcutUndo{}, fc.undoLast)
+	fc.register(&fyne.ShortcutRedo{}, fc.redoLast)
 
 	// 未保存のまま閉じようとしたら確認する
-	fc.win.SetCloseIntercept(fc.tryClose)
+	fc.win.SetCloseIntercept(func() {
+		fc.list.commitComposing()
+		fc.tryClose()
+	})
+	fc.win.SetOnClosed(func() { fc.gen++ }) // 閉じたあとに、比較の結果を画面に反映しない
+}
+
+func (fc *fileCompare) shortcut(key fyne.KeyName, mod fyne.KeyModifier, f func()) {
+	fc.register(&desktop.CustomShortcut{KeyName: key, Modifier: mod}, f)
+}
+
+// register はショートカットを登録する。入力中はウィンドウに届かないので、両方に登録する。
+func (fc *fileCompare) register(s fyne.Shortcut, f func()) {
+	run := func(fyne.Shortcut) { f() }
+	fc.win.Canvas().AddShortcut(s, run)
+	fc.list.shortcuts.AddShortcut(s, run)
 }
 
 func (fc *fileCompare) dirty() bool { return fc.leftDirty || fc.rightDirty }
@@ -165,12 +203,12 @@ func (fc *fileCompare) reload() {
 		dialog.ShowError(rerr, fc.win)
 	}
 	fc.unreadable = fc.describeUnreadable(lerr, rerr)
-	fc.leftDirty, fc.rightDirty = false, false
-	fc.undo = nil
-	fc.current, fc.selected = -1, -1
-	fc.recompute() // UnselectAll はリストを描き直すので、先に行の対応を作り直す
-	fc.list.UnselectAll()
-	fc.refreshAll()
+	fc.undo, fc.redo = nil, nil
+	fc.markSynced(true)
+	fc.markSynced(false)
+	fc.current = -1
+	fc.recompute()
+	fc.setCaret(caretAt(true, edit.Pos{}))
 	if len(fc.result.Blocks) > 0 {
 		fc.goTo(0)
 	}
@@ -198,20 +236,156 @@ func (fc *fileCompare) describeUnreadable(lerr, rerr error) string {
 }
 
 // editable は左右とも正しく読み込めていて、コピーや保存をしてよいかを返す。
-func (fc *fileCompare) editable() bool { return fc.left.Loaded() && fc.right.Loaded() }
+func (fc *fileCompare) editable() bool {
+	return fc.left != nil && fc.right != nil && fc.left.Loaded() && fc.right.Loaded()
+}
 
+// slowCompare より長くかかる比較は、入力のたびには行わず、入力が止まってから裏で行う。
+const slowCompare = 8 * time.Millisecond
+
+// recompute は全体を比較し直す。
 func (fc *fileCompare) recompute() {
+	fc.gen++
+	start := time.Now()
 	if fc.editable() {
 		fc.result = diff.Compute(fc.left.Lines, fc.right.Lines, fc.opts)
 	} else {
 		fc.result = diff.Result{} // 空行どうしの比較として「差異なし」にしない
 	}
+	fc.slow = time.Since(start) > slowCompare
+	fc.clampRows()
+}
+
+func (fc *fileCompare) clampRows() {
 	if fc.current >= len(fc.result.Blocks) {
 		fc.current = len(fc.result.Blocks) - 1
 	}
 	if fc.selected >= len(fc.result.Rows) {
 		fc.selected = -1
 	}
+}
+
+// updateDiff は、片側の行 edited を n 行に置き換えたあとの比較結果を作る。
+func (fc *fileCompare) updateDiff(left bool, edited diff.Range, n int) {
+	const wide = 2000 // これより広い変更は、まわりだけを調べても速くならない
+	if !fc.slow || max(edited.Len(), n) > wide {
+		fc.recompute()
+	} else {
+		fc.gen++
+		fc.result = fc.result.Update(fc.left.Lines, fc.right.Lines, left, edited, n, fc.opts)
+		fc.rescanLater()
+	}
+	fc.current = -1 // 編集で差異の番号が変わるので、カーソルのある差異を選び直す（setCaret）
+	fc.selected = -1
+}
+
+// rescanLater は、入力が止まったら全体を比較し直す。待っている間も入力できるように、裏で計算する。
+func (fc *fileCompare) rescanLater() {
+	if fc.rescan != nil {
+		fc.rescan.Stop()
+	}
+	gen := fc.gen
+	fc.rescan = time.AfterFunc(300*time.Millisecond, func() {
+		fyne.Do(func() {
+			if fc.gen != gen {
+				return
+			}
+			l, r, opts := slices.Clone(fc.left.Lines), slices.Clone(fc.right.Lines), fc.opts
+			go func() {
+				start := time.Now()
+				res := diff.Compute(l, r, opts)
+				slow := time.Since(start) > slowCompare
+				fyne.Do(func() {
+					if fc.gen == gen { // 計算中に編集されていたら使わない
+						fc.slow = slow
+						fc.replaceResult(res)
+					}
+				})
+			}()
+		})
+	})
+}
+
+// replaceResult は、同じ内容を比較し直した結果に差し替える。カーソルの行が画面の上で動かないようにする。
+func (fc *fileCompare) replaceResult(res diff.Result) {
+	if equalRows(res) < equalRows(fc.result) {
+		return // 違いが多すぎて、全体をひとまとめの差異にした結果。今の対応のほうが細かい
+	}
+	old := fc.selected
+	fc.result = res
+	fc.current, fc.selected = -1, -1
+	fc.syncRow()
+	if old >= 0 && fc.selected >= 0 {
+		fc.list.scrollBy(float32(fc.selected-old) * fc.list.rowPitch())
+	}
+	fc.refreshAll()
+}
+
+func equalRows(r diff.Result) int {
+	n := len(r.Rows)
+	for _, b := range r.Blocks {
+		n -= b.Rows.Len()
+	}
+	return n
+}
+
+func (fc *fileCompare) optionsChanged() {
+	fc.recompute()
+	fc.syncRow()
+	fc.refreshAll()
+}
+
+// MARK: カーソル
+
+func (fc *fileCompare) lines(left bool) []string { return fc.file(left).Lines }
+
+// rowCount は一覧に並べる行数。両方とも空でも、入力できるように 1 行は出す。
+func (fc *fileCompare) rowCount() int {
+	if fc.editable() {
+		return max(len(fc.result.Rows), 1)
+	}
+	return len(fc.result.Rows)
+}
+
+// rowAt は表示行 id の内容を返す。
+func (fc *fileCompare) rowAt(id int) (diff.Row, bool) {
+	if id >= 0 && id < len(fc.result.Rows) {
+		return fc.result.Rows[id], true
+	}
+	return diff.Row{Left: -1, Right: -1, Kind: diff.Equal, Block: -1}, id == 0 && fc.editable()
+}
+
+// caretRow は、カーソルのある表示行を返す。その側に行が 1 つも無いときは先頭。
+func (fc *fileCompare) caretRow() int {
+	for i, r := range fc.result.Rows {
+		if pick(fc.caret.left, r.Left, r.Right) == fc.caret.pos.Line {
+			return i
+		}
+	}
+	return min(len(fc.result.Rows), 1) - 1
+}
+
+// placeCaret はカーソルを動かす（描き直しはしない）。
+func (fc *fileCompare) placeCaret(c caret) {
+	lines := fc.lines(c.left)
+	c.pos, c.anchor = edit.Clamp(lines, c.pos), edit.Clamp(lines, c.anchor)
+	fc.caret = c
+}
+
+// syncRow は、選択行と現在の差異を、カーソルの位置に合わせる。
+func (fc *fileCompare) syncRow() {
+	fc.selected = fc.caretRow()
+	if row, ok := fc.rowAt(fc.selected); ok && row.Block >= 0 {
+		fc.current = row.Block
+	}
+}
+
+// setCaret はカーソルを動かし、見えるところまでスクロールして描き直す。
+func (fc *fileCompare) setCaret(c caret) {
+	fc.placeCaret(c)
+	fc.syncRow()
+	fc.list.scrollToCaret()
+	fc.refreshAll()
 }
 
 // texts は行に対応する左右の文字列を返す。
@@ -226,6 +400,7 @@ func (fc *fileCompare) texts(r diff.Row) (lt string, lok bool, rt string, rok bo
 }
 
 func (fc *fileCompare) refreshAll() {
+	fc.syncDirty()
 	fc.list.Refresh()
 	fc.overview.Refresh()
 	fc.updateHeader()
@@ -252,6 +427,7 @@ func (fc *fileCompare) updateHeader() {
 	setEnabled(fc.saveL, fc.leftDirty)
 	setEnabled(fc.saveR, fc.rightDirty)
 	setEnabled(fc.undoBtn, len(fc.undo) > 0)
+	setEnabled(fc.redoBtn, len(fc.redo) > 0)
 	for _, b := range fc.mergeBtns {
 		setEnabled(b, fc.editable())
 	}
@@ -289,24 +465,65 @@ func (fc *fileCompare) detailRow() (diff.Row, bool) {
 	return diff.Row{}, false
 }
 
+// detail は、詳細ペインの片側に出す内容。
+type detail struct {
+	text string
+	ok   bool // 行があるか
+	hl   diff.Range
+}
+
 func (fc *fileCompare) updateDetail() {
 	row, ok := fc.detailRow()
 	if !ok {
-		fc.detailL.Segments, fc.detailR.Segments = nil, nil
-		fc.detailL.Refresh()
-		fc.detailR.Refresh()
+		fc.showDetail(true, nil)
+		fc.showDetail(false, nil)
 		return
 	}
 	lt, lok, rt, rok := fc.texts(row)
-	lt, rt = expandTabs(lt), expandTabs(rt)
 	var hl, hr diff.Range
 	if row.Kind == diff.Changed {
 		hl, hr = diff.Inline(lt, rt)
 	}
-	fc.detailL.Segments = detailSegments(lt, lok, hl)
-	fc.detailR.Segments = detailSegments(rt, rok, hr)
-	fc.detailL.Refresh()
-	fc.detailR.Refresh()
+	fc.showDetail(true, &detail{lt, lok, hl})
+	fc.showDetail(false, &detail{rt, rok, hr})
+}
+
+// showDetail は、内容が変わったときだけ描き直す。RichText は長い文字列に時間がかかり、入力が遅れるため。
+func (fc *fileCompare) showDetail(left bool, d *detail) {
+	rich, shown := pick(left, fc.detailL, fc.detailR), pick(left, &fc.shownL, &fc.shownR)
+	if d == nil {
+		*shown, rich.Segments = nil, nil
+		rich.Refresh()
+		return
+	}
+	if *shown != nil && **shown == *d {
+		return
+	}
+	*shown = d
+	rich.Segments = detailSegments(clipDetail(*d))
+	rich.Refresh()
+}
+
+// clipDetail は、とても長い行を、違う部分のまわりだけに切り詰める。タブは表示用に展開する。
+func clipDetail(d detail) (string, bool, diff.Range) {
+	const limit, lead = 400, 100
+	r := []rune(d.text)
+	from, to := 0, len(r)
+	if len(r) > limit {
+		from = min(max(d.hl.Start-lead, 0), len(r)-limit)
+		to = from + limit
+	}
+	head, tail := "", ""
+	if from > 0 {
+		head = "…"
+	}
+	if to < len(r) {
+		tail = "…"
+	}
+	a, b := clampBetween(d.hl.Start, from, to), clampBetween(d.hl.End, from, to)
+	pre, mid := head+expandTabs(string(r[from:a])), expandTabs(string(r[a:b]))
+	start := edit.RuneLen(pre)
+	return pre + mid + expandTabs(string(r[b:to])) + tail, d.ok, diff.Range{Start: start, End: start + edit.RuneLen(mid)}
 }
 
 func detailSegments(text string, ok bool, hl diff.Range) []widget.RichTextSegment {
@@ -336,38 +553,51 @@ func (fc *fileCompare) goTo(b int) {
 	if b < 0 || b >= len(fc.result.Blocks) {
 		return
 	}
-	fc.current = b
 	row := fc.result.Blocks[b].Rows.Start
-	fc.selected = row
+	left := fc.caret.left
+	fc.list.goalX = -1
+	fc.placeCaret(caretAt(left, fc.list.posAt(left, row, 0)))
+	fc.list.scrollToCaret()
+	fc.current, fc.selected = b, row // この側に行が無い差異でも、差異のほうを選ぶ
 	fc.list.ScrollTo(row)
-	fc.list.Select(row)
 	fc.refreshAll()
 }
 
 func (fc *fileCompare) next() {
-	if len(fc.result.Blocks) > 0 {
-		fc.goTo(min(fc.current+1, len(fc.result.Blocks)-1))
+	n := len(fc.result.Blocks)
+	if n == 0 {
+		return
 	}
+	b := fc.current + 1
+	if fc.current < 0 && fc.selected >= 0 { // 差異の外にいるときは、カーソルより下で最初の差異
+		b = sort.Search(n, func(i int) bool { return fc.result.Blocks[i].Rows.Start > fc.selected })
+	}
+	fc.goTo(min(b, n-1))
 }
 
 func (fc *fileCompare) prev() {
-	if len(fc.result.Blocks) == 0 {
+	n := len(fc.result.Blocks)
+	if n == 0 {
 		return
 	}
-	c := fc.current
-	if c < 0 {
-		c = len(fc.result.Blocks)
+	b := fc.current
+	if b < 0 {
+		b = n
+		if fc.selected >= 0 {
+			b = sort.Search(n, func(i int) bool { return fc.result.Blocks[i].Rows.Start > fc.selected })
+		}
 	}
-	fc.goTo(max(c-1, 0))
+	fc.goTo(max(b-1, 0))
 }
 
 func (fc *fileCompare) selectRow(id int) {
-	if id < 0 || id >= len(fc.result.Rows) {
-		return
-	}
-	fc.selected = id
-	if b := fc.result.Rows[id].Block; b >= 0 {
-		fc.current = b
+	if row, ok := fc.rowAt(id); !ok {
+		fc.syncRow() // 最後の行より下をクリックした
+	} else {
+		fc.selected = min(id, len(fc.result.Rows)-1)
+		if row.Block >= 0 {
+			fc.current = row.Block
+		}
 	}
 	fc.refreshAll()
 }
@@ -391,36 +621,6 @@ func (fc *fileCompare) jumpNear(row int) {
 
 // MARK: マージ
 
-func (fc *fileCompare) pushUndo() {
-	fc.undo = append(fc.undo, snapshot{
-		left:      append([]string(nil), fc.left.Lines...),
-		right:     append([]string(nil), fc.right.Lines...),
-		leftDirty: fc.leftDirty, rightDirty: fc.rightDirty,
-	})
-	if len(fc.undo) > 100 {
-		fc.undo = fc.undo[1:]
-	}
-}
-
-func (fc *fileCompare) undoLast() {
-	if len(fc.undo) == 0 {
-		return
-	}
-	s := fc.undo[len(fc.undo)-1]
-	fc.undo = fc.undo[:len(fc.undo)-1]
-	fc.left.Lines, fc.right.Lines = s.left, s.right
-	fc.leftDirty, fc.rightDirty = s.leftDirty, s.rightDirty
-	fc.recompute()
-	fc.refreshAll()
-}
-
-func splice(s []string, r diff.Range, ins []string) []string {
-	out := make([]string, 0, len(s)-r.Len()+len(ins))
-	out = append(out, s[:r.Start]...)
-	out = append(out, ins...)
-	return append(out, s[r.End:]...)
-}
-
 func (fc *fileCompare) copyCurrent(toRight bool) {
 	if fc.current >= 0 && fc.current < len(fc.result.Blocks) {
 		fc.copyBlock(fc.current, toRight)
@@ -432,41 +632,25 @@ func (fc *fileCompare) copyBlock(b int, toRight bool) {
 		return
 	}
 	blk := fc.result.Blocks[b]
-	fc.pushUndo()
-	if toRight {
-		fc.right.Lines = splice(fc.right.Lines, blk.Right, fc.left.Lines[blk.Left.Start:blk.Left.End])
-		fc.rightDirty = true
-	} else {
-		fc.left.Lines = splice(fc.left.Lines, blk.Left, fc.right.Lines[blk.Right.Start:blk.Right.End])
-		fc.leftDirty = true
+	from, to := blk.Left, blk.Right
+	if !toRight {
+		from, to = to, from
 	}
-	fc.recompute()
+	src := fc.lines(toRight)[from.Start:from.End]
+	// 離れたところにあるカーソルまで画面が戻らないように、コピーする差異へ動かしておく
+	fc.placeCaret(caretAt(fc.caret.left, edit.Pos{Line: pick(fc.caret.left, blk.Left, blk.Right).Start}))
+	fc.change(!toRight, to.Start, to.End, src, fc.caret, typeOther)
 	// コピーした差異は消えるので、同じ番号 = 次の差異へ進む
-	if len(fc.result.Blocks) == 0 {
-		fc.current, fc.selected = -1, -1
-		fc.list.UnselectAll()
-		fc.refreshAll()
-		return
+	if n := len(fc.result.Blocks); n > 0 {
+		fc.goTo(min(b, n-1))
 	}
-	fc.goTo(min(b, len(fc.result.Blocks)-1))
 }
 
 func (fc *fileCompare) copyAll(toRight bool) {
 	if !fc.editable() {
 		return
 	}
-	fc.pushUndo()
-	if toRight {
-		fc.right.Lines = append([]string(nil), fc.left.Lines...)
-		fc.rightDirty = true
-	} else {
-		fc.left.Lines = append([]string(nil), fc.right.Lines...)
-		fc.leftDirty = true
-	}
-	fc.current, fc.selected = -1, -1
-	fc.recompute() // UnselectAll はリストを描き直すので、先に行の対応を作り直す
-	fc.list.UnselectAll()
-	fc.refreshAll()
+	fc.change(!toRight, 0, len(fc.lines(!toRight)), fc.lines(toRight), fc.caret, typeOther)
 }
 
 // MARK: 保存
@@ -487,23 +671,6 @@ func (fc *fileCompare) save(left bool) {
 	default:
 		fc.markSynced(left)
 		fc.updateHeader()
-	}
-}
-
-// markSynced は、その側の画面の内容とファイルが同じになったことを記録する。
-// 履歴のどの時点に戻してもファイルと違う内容になるので、履歴はすべて未保存として扱う。
-func (fc *fileCompare) markSynced(left bool) {
-	if left {
-		fc.leftDirty = false
-	} else {
-		fc.rightDirty = false
-	}
-	for i := range fc.undo {
-		if left {
-			fc.undo[i].leftDirty = true
-		} else {
-			fc.undo[i].rightDirty = true
-		}
 	}
 }
 
@@ -558,17 +725,19 @@ func (fc *fileCompare) loadFromDisk(left bool) {
 		dialog.ShowError(err, fc.win) // 読めないときは、画面の内容を残す
 		return
 	}
-	fc.pushUndo()
-	if left {
-		fc.left = f
-	} else {
-		fc.right = f
+	old := fc.file(left)
+	c := change{
+		left: left, old: old.Chunk(0, len(old.Lines)), new: f.Chunk(0, len(f.Lines)),
+		oldNL: old.TrailingNewline, newNL: f.TrailingNewline,
+		oldRev: fc.side(left).rev, newRev: fc.newRev(),
+		before: fc.caret, after: fc.caret,
 	}
+	*pick(left, &fc.left, &fc.right) = f
+	fc.push(c)
 	fc.markSynced(left)
-	fc.current, fc.selected = -1, -1
 	fc.recompute()
-	fc.list.UnselectAll()
-	fc.refreshAll()
+	fc.current = -1
+	fc.setCaret(fc.caret)
 }
 
 // saveCopy は別ファイルに保存する。元のファイルにはまだ保存していないので、未保存の印は残す。
