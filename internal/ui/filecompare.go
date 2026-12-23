@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -12,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/ShibuyaKosuke/macmerge/internal/diff"
+	"github.com/ShibuyaKosuke/macmerge/internal/folder"
 	"github.com/ShibuyaKosuke/macmerge/internal/textfile"
 )
 
@@ -30,6 +32,8 @@ type fileCompare struct {
 	current, selected     int // 現在の差異ブロック・選択行（無いとき -1）
 	leftDirty, rightDirty bool
 	undo                  []snapshot
+	unreadable            string // 読み込めず比較できないときの説明（比較できるときは空）
+	askingL, askingR      bool   // 「ファイルが変更されています」の確認を表示中か
 
 	list             *widget.List
 	overview         *overviewBar
@@ -38,6 +42,7 @@ type fileCompare struct {
 	headL, headR     *widget.Label
 	saveL, saveR     *widget.Button
 	undoBtn          *widget.Button
+	mergeBtns        []*widget.Button // コピー操作のボタン
 }
 
 // ShowFileCompare はファイル比較ウィンドウを開く。
@@ -74,14 +79,17 @@ func (fc *fileCompare) build() {
 	fc.undoBtn = widget.NewButtonWithIcon("元に戻す", theme.ContentUndoIcon(), fc.undoLast)
 	ws := widget.NewCheck("空白を無視", func(b bool) { fc.opts.IgnoreWhitespace = b; fc.recompute(); fc.refreshAll() })
 	cs := widget.NewCheck("大文字/小文字を無視", func(b bool) { fc.opts.IgnoreCase = b; fc.recompute(); fc.refreshAll() })
-	toolbar := container.NewHBox(
-		widget.NewButtonWithIcon("前の差異", theme.MoveUpIcon(), fc.prev),
-		widget.NewButtonWithIcon("次の差異", theme.MoveDownIcon(), fc.next),
-		widget.NewSeparator(),
+	fc.mergeBtns = []*widget.Button{
 		widget.NewButtonWithIcon("右へ", theme.NavigateNextIcon(), func() { fc.copyCurrent(true) }),
 		widget.NewButtonWithIcon("左へ", theme.NavigateBackIcon(), func() { fc.copyCurrent(false) }),
 		widget.NewButton("すべて右へ", func() { fc.copyAll(true) }),
 		widget.NewButton("すべて左へ", func() { fc.copyAll(false) }),
+	}
+	toolbar := container.NewHBox(
+		widget.NewButtonWithIcon("前の差異", theme.MoveUpIcon(), fc.prev),
+		widget.NewButtonWithIcon("次の差異", theme.MoveDownIcon(), fc.next),
+		widget.NewSeparator(),
+		fc.mergeBtns[0], fc.mergeBtns[1], fc.mergeBtns[2], fc.mergeBtns[3],
 		fc.undoBtn,
 		widget.NewSeparator(),
 		ws, cs,
@@ -149,26 +157,55 @@ func (fc *fileCompare) confirmReload() {
 }
 
 func (fc *fileCompare) reload() {
-	var err error
-	if fc.left, err = textfile.Load(fc.leftPath); err != nil {
-		dialog.ShowError(err, fc.win)
+	var lerr, rerr error
+	if fc.left, lerr = textfile.Load(fc.leftPath); lerr != nil {
+		dialog.ShowError(lerr, fc.win)
 	}
-	if fc.right, err = textfile.Load(fc.rightPath); err != nil {
-		dialog.ShowError(err, fc.win)
+	if fc.right, rerr = textfile.Load(fc.rightPath); rerr != nil {
+		dialog.ShowError(rerr, fc.win)
 	}
+	fc.unreadable = fc.describeUnreadable(lerr, rerr)
 	fc.leftDirty, fc.rightDirty = false, false
 	fc.undo = nil
 	fc.current, fc.selected = -1, -1
+	fc.recompute() // UnselectAll はリストを描き直すので、先に行の対応を作り直す
 	fc.list.UnselectAll()
-	fc.recompute()
 	fc.refreshAll()
 	if len(fc.result.Blocks) > 0 {
 		fc.goTo(0)
 	}
 }
 
+// describeUnreadable は左右どちらかを読み込めなかったときに、画面下に出す説明を返す。
+func (fc *fileCompare) describeUnreadable(lerr, rerr error) string {
+	if lerr == nil && rerr == nil {
+		return ""
+	}
+	for _, err := range []error{lerr, rerr} {
+		if err != nil && !errors.Is(err, textfile.ErrBinary) {
+			return "読み込めないファイルがあるため、比較できません"
+		}
+	}
+	const msg = "バイナリファイルのため、行単位の比較とコピーはできません"
+	switch {
+	case !fc.left.Exists || !fc.right.Exists:
+		return msg // フォルダ比較の「片側のみ」
+	case folder.SameContents(fc.leftPath, fc.rightPath):
+		return msg + "（内容は同一です）"
+	default:
+		return msg + "（内容は異なります）"
+	}
+}
+
+// editable は左右とも正しく読み込めていて、コピーや保存をしてよいかを返す。
+func (fc *fileCompare) editable() bool { return fc.left.Loaded() && fc.right.Loaded() }
+
 func (fc *fileCompare) recompute() {
-	fc.result = diff.Compute(fc.left.Lines, fc.right.Lines, fc.opts)
+	if fc.editable() {
+		fc.result = diff.Compute(fc.left.Lines, fc.right.Lines, fc.opts)
+	} else {
+		fc.result = diff.Result{} // 空行どうしの比較として「差異なし」にしない
+	}
 	if fc.current >= len(fc.result.Blocks) {
 		fc.current = len(fc.result.Blocks) - 1
 	}
@@ -202,6 +239,9 @@ func (fc *fileCompare) updateHeader() {
 		if dirty {
 			mark = "● "
 		}
+		if !f.Loaded() {
+			return f.Path + "（テキストとして読み込めません）"
+		}
 		if !f.Exists {
 			return mark + f.Path + "（新規）"
 		}
@@ -212,6 +252,9 @@ func (fc *fileCompare) updateHeader() {
 	setEnabled(fc.saveL, fc.leftDirty)
 	setEnabled(fc.saveR, fc.rightDirty)
 	setEnabled(fc.undoBtn, len(fc.undo) > 0)
+	for _, b := range fc.mergeBtns {
+		setEnabled(b, fc.editable())
+	}
 }
 
 func setEnabled(b *widget.Button, on bool) {
@@ -225,6 +268,8 @@ func setEnabled(b *widget.Button, on bool) {
 func (fc *fileCompare) updateStatus() {
 	n := len(fc.result.Blocks)
 	switch {
+	case fc.unreadable != "":
+		fc.status.SetText(fc.unreadable)
 	case n == 0:
 		fc.status.SetText("✓ 差異はありません")
 	case fc.current < 0:
@@ -407,6 +452,9 @@ func (fc *fileCompare) copyBlock(b int, toRight bool) {
 }
 
 func (fc *fileCompare) copyAll(toRight bool) {
+	if !fc.editable() {
+		return
+	}
 	fc.pushUndo()
 	if toRight {
 		fc.right.Lines = append([]string(nil), fc.left.Lines...)
@@ -416,28 +464,121 @@ func (fc *fileCompare) copyAll(toRight bool) {
 		fc.leftDirty = true
 	}
 	fc.current, fc.selected = -1, -1
+	fc.recompute() // UnselectAll はリストを描き直すので、先に行の対応を作り直す
 	fc.list.UnselectAll()
-	fc.recompute()
 	fc.refreshAll()
 }
 
 // MARK: 保存
 
-func (fc *fileCompare) save(left bool) {
-	f := fc.right
+func (fc *fileCompare) file(left bool) *textfile.File {
 	if left {
-		f = fc.left
+		return fc.left
 	}
-	if err := f.Save(); err != nil {
+	return fc.right
+}
+
+func (fc *fileCompare) save(left bool) {
+	switch err := fc.file(left).Save(); {
+	case errors.Is(err, textfile.ErrChangedOnDisk):
+		fc.askChangedOnDisk(left)
+	case err != nil:
 		dialog.ShowError(err, fc.win)
-		return
+	default:
+		fc.markSynced(left)
+		fc.updateHeader()
 	}
+}
+
+// markSynced は、その側の画面の内容とファイルが同じになったことを記録する。
+// 履歴のどの時点に戻してもファイルと違う内容になるので、履歴はすべて未保存として扱う。
+func (fc *fileCompare) markSynced(left bool) {
 	if left {
 		fc.leftDirty = false
 	} else {
 		fc.rightDirty = false
 	}
+	for i := range fc.undo {
+		if left {
+			fc.undo[i].leftDirty = true
+		} else {
+			fc.undo[i].rightDirty = true
+		}
+	}
+}
+
+// askChangedOnDisk は、開いたあとに別のアプリが変更したファイルをどう保存するかを選んでもらう。
+func (fc *fileCompare) askChangedOnDisk(left bool) {
+	asking := &fc.askingR
+	if left {
+		asking = &fc.askingL
+	}
+	if *asking {
+		return // ⌘S を続けて押しても、同じ確認を重ねない
+	}
+	*asking = true
+
+	msg := widget.NewLabel(filepath.Base(fc.file(left).Path) + " は、開いたあとに別のアプリで変更されています。まだ保存していません。\n\n" +
+		"・別ファイルに保存: この画面の内容を新しいファイルに保存します。元のファイルは変わりません。\n" +
+		"・変更後の内容を読み込む: この画面の内容を置き換えます。「元に戻す」で戻せます。\n" +
+		"・上書き保存: 別のアプリの変更は失われます。")
+	d := dialog.NewCustomWithoutButtons("ファイルが変更されています", msg, fc.win)
+	button := func(label string, imp widget.Importance, f func()) fyne.CanvasObject {
+		b := widget.NewButton(label, func() {
+			d.Hide()
+			f()
+		})
+		b.Importance = imp
+		return b
+	}
+	d.SetButtons([]fyne.CanvasObject{
+		button("キャンセル", widget.MediumImportance, func() {}),
+		button("上書き保存", widget.DangerImportance, func() { fc.overwrite(left) }),
+		button("変更後の内容を読み込む", widget.MediumImportance, func() { fc.loadFromDisk(left) }),
+		button("別ファイルに保存", widget.HighImportance, func() { fc.saveCopy(left) }),
+	})
+	d.SetOnClosed(func() { *asking = false })
+	d.Show()
+}
+
+func (fc *fileCompare) overwrite(left bool) {
+	if err := fc.file(left).Overwrite(); err != nil {
+		dialog.ShowError(err, fc.win)
+		return
+	}
+	fc.markSynced(left)
 	fc.updateHeader()
+}
+
+// loadFromDisk は片側だけを読み込み直す。反対側の未保存の変更はそのまま残し、
+// 置き換える前の内容には「元に戻す」で戻れるようにする。
+func (fc *fileCompare) loadFromDisk(left bool) {
+	f, err := textfile.Load(fc.file(left).Path)
+	if err != nil {
+		dialog.ShowError(err, fc.win) // 読めないときは、画面の内容を残す
+		return
+	}
+	fc.pushUndo()
+	if left {
+		fc.left = f
+	} else {
+		fc.right = f
+	}
+	fc.markSynced(left)
+	fc.current, fc.selected = -1, -1
+	fc.recompute()
+	fc.list.UnselectAll()
+	fc.refreshAll()
+}
+
+// saveCopy は別ファイルに保存する。元のファイルにはまだ保存していないので、未保存の印は残す。
+func (fc *fileCompare) saveCopy(left bool) {
+	path, err := fc.file(left).SaveCopy()
+	if err != nil {
+		dialog.ShowError(err, fc.win)
+		return
+	}
+	dialog.ShowInformation("別ファイルに保存しました", filepath.Base(path)+"\n元のファイルは変更していません。", fc.win)
 }
 
 func (fc *fileCompare) saveAll() {

@@ -3,6 +3,7 @@ package folder
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -158,7 +159,21 @@ func SameContents(a, b string) bool {
 	}
 }
 
+// ErrSameFile はコピー元とコピー先が同じファイルだったときのエラー。
+var ErrSameFile = errors.New("コピー元とコピー先が同じファイルのため、コピーしませんでした")
+
+// SameFile は 2 つのパスが同じ実体を指すかを調べる（シンボリックリンクやハードリンクも含む）。
+func SameFile(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	return err == nil && os.SameFile(ia, ib)
+}
+
 // CopyFile は src を dst へ上書きコピーする（必要ならフォルダも作る）。
+// 両方が同じ実体を指すときは、何も変えずに ErrSameFile を返す。
 func CopyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -172,8 +187,20 @@ func CopyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	// 開いた時点で空にすると、同じ実体だったときに中身が失われる。確かめてから空にする
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, info.Mode().Perm())
 	if err != nil {
+		return err
+	}
+	dstInfo, err := out.Stat()
+	if err == nil && os.SameFile(info, dstInfo) {
+		err = ErrSameFile
+	}
+	if err == nil {
+		err = out.Truncate(0)
+	}
+	if err != nil {
+		out.Close()
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
