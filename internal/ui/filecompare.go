@@ -42,6 +42,7 @@ type fileCompare struct {
 	askingL, askingR      bool   // 「ファイルが変更されています」の確認を表示中か
 
 	list             *editor
+	find             *findBar
 	overview         *overviewBar
 	detailL, detailR *widget.RichText
 	shownL, shownR   *detail // 詳細ペインに今出している内容
@@ -71,12 +72,13 @@ func ShowFileCompare(a fyne.App, leftPath, rightPath string) {
 
 func (fc *fileCompare) build() {
 	fc.list = newEditor(fc)
+	fc.find = newFindBar(fc)
 	fc.overview = newOverviewBar(fc)
 
 	// ボタンやショートカットの操作は、変換中の文字列を確定してから行い、終わったら入力に戻る
 	do := func(f func()) func() {
 		return func() {
-			fc.list.commitComposing()
+			fc.commitComposing()
 			f()
 			fc.win.Canvas().Focus(fc.list)
 		}
@@ -113,6 +115,7 @@ func (fc *fileCompare) build() {
 		widget.NewSeparator(),
 		ws, cs,
 		layout.NewSpacer(),
+		widget.NewButtonWithIcon("", theme.SearchIcon(), func() { fc.find.open(false) }),
 		widget.NewButtonWithIcon("再読み込み", theme.ViewRefreshIcon(), do(fc.confirmReload)),
 	)
 
@@ -125,7 +128,7 @@ func (fc *fileCompare) build() {
 	fc.status = widget.NewLabel("")
 
 	fc.win.SetContent(container.NewBorder(
-		container.NewVBox(toolbar, widget.NewSeparator(), header),
+		container.NewVBox(toolbar, widget.NewSeparator(), header, fc.find.box),
 		container.NewVBox(widget.NewSeparator(), detail, widget.NewSeparator(), fc.status),
 		nil, fc.overview,
 		fc.list,
@@ -133,26 +136,46 @@ func (fc *fileCompare) build() {
 
 	fc.list.addShortcuts()
 	alt, cmd := fyne.KeyModifierAlt, fyne.KeyModifierShortcutDefault
-	fc.shortcut(fyne.KeyUp, alt, fc.prev)
-	fc.shortcut(fyne.KeyDown, alt, fc.next)
+	fc.common(fyne.KeyUp, alt, fc.prev)
+	fc.common(fyne.KeyDown, alt, fc.next)
 	fc.shortcut(fyne.KeyRight, alt, func() { fc.copyCurrent(true) })
 	fc.shortcut(fyne.KeyLeft, alt, func() { fc.copyCurrent(false) })
 	fc.shortcut(fyne.KeyHome, alt, func() { fc.goTo(0) })
 	fc.shortcut(fyne.KeyEnd, alt, func() { fc.goTo(len(fc.result.Blocks) - 1) })
 	fc.shortcut(fyne.KeyZ, cmd|fyne.KeyModifierShift, fc.redoLast)
-	fc.shortcut(fyne.KeyS, cmd, fc.saveAll)
-	fc.shortcut(fyne.KeyR, cmd, fc.confirmReload)
-	fc.shortcut(fyne.KeyW, cmd, fc.tryClose)
+	fc.common(fyne.KeyS, cmd, fc.saveAll)
+	fc.common(fyne.KeyR, cmd, fc.confirmReload)
+	fc.common(fyne.KeyW, cmd, fc.tryClose)
+	fc.common(fyne.KeyF, cmd, func() { fc.find.open(false) })
+	fc.common(fyne.KeyF, cmd|alt, func() { fc.find.open(true) })
+	fc.common(fyne.KeyG, cmd, func() { fc.find.step(true) })
+	fc.common(fyne.KeyG, cmd|fyne.KeyModifierShift, func() { fc.find.step(false) })
 	// ⌘Z と ⌘Y は、Fyne が専用のショートカットとして送ってくる
 	fc.register(&fyne.ShortcutUndo{}, fc.undoLast)
 	fc.register(&fyne.ShortcutRedo{}, fc.redoLast)
 
 	// 未保存のまま閉じようとしたら確認する
 	fc.win.SetCloseIntercept(func() {
-		fc.list.commitComposing()
+		fc.commitComposing()
 		fc.tryClose()
 	})
-	fc.win.SetOnClosed(func() { fc.gen++ }) // 閉じたあとに、比較の結果を画面に反映しない
+	fc.win.SetOnClosed(func() { // 閉じたあとに、比較や検索の結果を画面に反映しない
+		fc.gen++
+		fc.find.job.Add(1)
+	})
+}
+
+// commitComposing は、どの部品で変換していても、変換中の文字列を確定する。
+func (fc *fileCompare) commitComposing() {
+	fc.list.commitComposing()
+	fc.find.query.commitComposing()
+	fc.find.with.commitComposing()
+}
+
+// common は、検索欄に入力しているときにも使えるショートカットを登録する。
+func (fc *fileCompare) common(key fyne.KeyName, mod fyne.KeyModifier, f func()) {
+	fc.shortcut(key, mod, f)
+	fc.find.common[(&desktop.CustomShortcut{KeyName: key, Modifier: mod}).ShortcutName()] = f
 }
 
 func (fc *fileCompare) shortcut(key fyne.KeyName, mod fyne.KeyModifier, f func()) {
@@ -406,6 +429,7 @@ func (fc *fileCompare) refreshAll() {
 	fc.updateHeader()
 	fc.updateDetail()
 	fc.updateStatus()
+	fc.find.sync()
 }
 
 func (fc *fileCompare) updateHeader() {

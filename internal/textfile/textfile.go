@@ -232,6 +232,16 @@ func (f *File) Chunk(start, end int) Chunk {
 	return c
 }
 
+// ChunkFrom は、lines の i 行目に、今の origin[i] 行目と同じ改行コードを付ける。
+// 1 行が何行かに分かれても、ほかの行の改行コードがずれないようにするため。
+func (f *File) ChunkFrom(lines []string, origin []int) Chunk {
+	c := Chunk{Lines: lines, crlf: make([]bool, len(lines))}
+	for i := range c.crlf {
+		c.crlf[i] = f.crlfAt(origin[i])
+	}
+	return c
+}
+
 // Replace は [start, end) の行を c に置き換え、置き換える前の行を返す。
 // 返した Chunk を同じ場所に入れ直せば、改行コードも含めて元に戻る。
 // 行を変えるときは、行ごとの改行コードがずれないように必ずこれを使う。

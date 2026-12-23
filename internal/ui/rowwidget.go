@@ -52,7 +52,7 @@ func (r *rowWidget) setRow(id int) {
 
 func (r *rowWidget) copy(toRight bool) {
 	if r.row >= 0 && r.row < len(r.fc.result.Rows) {
-		r.fc.list.commitComposing()
+		r.fc.commitComposing()
 		if r.row < len(r.fc.result.Rows) {
 			r.fc.copyBlock(r.fc.result.Rows[r.row].Block, toRight)
 		}
@@ -72,8 +72,9 @@ type sideObjs struct {
 	bg, hl *canvas.Rectangle
 	num    *canvas.Text
 	text   *canvas.Text
-	sel    *canvas.Rectangle // 選択範囲
-	under  *canvas.Rectangle // 変換中の文字列の下線
+	marks  []*canvas.Rectangle // 検索で見つかったところ（足りなくなったら増やす）
+	sel    *canvas.Rectangle   // 選択範囲
+	under  *canvas.Rectangle   // 変換中の文字列の下線
 	caret  *canvas.Rectangle
 }
 
@@ -96,7 +97,11 @@ func newSide() sideObjs {
 }
 
 func (s *sideObjs) objects() []fyne.CanvasObject {
-	return []fyne.CanvasObject{s.bg, s.hl, s.sel, s.num, s.text, s.under, s.caret}
+	objs := []fyne.CanvasObject{s.bg, s.hl}
+	for _, m := range s.marks {
+		objs = append(objs, m)
+	}
+	return append(objs, s.sel, s.num, s.text, s.under, s.caret)
 }
 
 type rowRenderer struct {
@@ -107,10 +112,13 @@ type rowRenderer struct {
 
 func (r *rowWidget) CreateRenderer() fyne.WidgetRenderer {
 	rr := &rowRenderer{w: r, left: newSide(), right: newSide()}
-	rr.objs = append(rr.objs, rr.left.objects()...)
-	rr.objs = append(rr.objs, rr.right.objects()...)
-	rr.objs = append(rr.objs, r.toRight, r.toLeft)
+	rr.collect()
 	return rr
+}
+
+func (rr *rowRenderer) collect() {
+	rr.objs = append(rr.left.objects(), rr.right.objects()...)
+	rr.objs = append(rr.objs, rr.w.toRight, rr.w.toLeft)
 }
 
 func rowHeight() float32 { return measure("Mg").Height + 4 }
@@ -253,6 +261,22 @@ func (rr *rowRenderer) layoutSide(s *sideObjs, left bool, x, w, h float32, line 
 	hx, hw := span(hl.Start, hl.End)
 	box(s.hl, colInline, hx, 1, hw, h-2)
 
+	var found []edit.Match
+	if present && left == c.left && composing == "" {
+		found = fc.find.matches(text)
+	}
+	rr.layoutMarks(s, found, func(m edit.Match, mark *canvas.Rectangle) bool {
+		if a := l.index(m.From.Col); a >= j && a > i || l.index(m.To.Col) < i {
+			return false // 見えていないところにある
+		}
+		x, w := span(m.From.Col, m.To.Col)
+		if m.Empty() {
+			w = 2 // 正規表現の ^ など、幅の無い一致
+		}
+		box(mark, colFound, x, 1, w, h-2)
+		return w > 0
+	})
+
 	var sx, sw float32
 	if from, to := c.selection(); left == c.left && from != to && present && line >= from.Line && line <= to.Line && composing == "" {
 		first, last := 0, len(l.runes)
@@ -275,6 +299,29 @@ func (rr *rowRenderer) layoutSide(s *sideObjs, left bool, x, w, h float32, line 
 	cx := l.colX(col) - e.hscroll
 	show := hasCaret && e.focused && cx >= -1 && cx <= avail+2
 	box(s.caret, themeColor(theme.ColorNameForeground), tx+cx-1, 0, pick[float32](show, 2, 0), h)
+}
+
+// layoutMarks は、見つかったところに印を置く。place は、見えないところの印なら false を返す。
+func (rr *rowRenderer) layoutMarks(s *sideObjs, found []edit.Match, place func(edit.Match, *canvas.Rectangle) bool) {
+	n, grown := 0, false
+	for _, m := range found {
+		if n == len(s.marks) {
+			r := canvas.NewRectangle(colFound)
+			r.StrokeColor, r.StrokeWidth, r.CornerRadius = colFoundEdge, 1, 2
+			s.marks = append(s.marks, r)
+			grown = true
+		}
+		if place(m, s.marks[n]) {
+			s.marks[n].Show()
+			n++
+		}
+	}
+	for _, r := range s.marks[n:] {
+		r.Hide()
+	}
+	if grown {
+		rr.collect()
+	}
 }
 
 func clampBetween(v, lo, hi int) int { return max(lo, min(v, hi)) }

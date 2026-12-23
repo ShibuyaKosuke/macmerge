@@ -42,8 +42,7 @@ type editor struct {
 	hscroll   float32 // 横スクロール量（左右共通）
 	layouts   layoutCache
 
-	composing string // 日本語入力の変換中の文字列（まだファイルには入っていない）
-	watching  bool   // 変換中の文字列の変化を見張っているか
+	composer
 
 	clicks    int // 続けてクリックした回数
 	clickedAt time.Time
@@ -70,6 +69,7 @@ func newEditor(fc *fileCompare) *editor {
 
 func (e *editor) FocusGained() {
 	e.focused = true
+	e.fc.find.forgetSteps()
 	e.Refresh()
 }
 
@@ -145,6 +145,10 @@ func (e *editor) TypedKey(k *fyne.KeyEvent) {
 		e.insert("\n", typeOther)
 	case fyne.KeyTab:
 		e.tab(ext)
+	case fyne.KeyF3:
+		fc.find.step(!ext)
+	case fyne.KeyEscape:
+		fc.find.close()
 	}
 }
 
@@ -399,7 +403,7 @@ func (e *editor) mouseDown(ev *desktop.MouseEvent) {
 	if !fc.editable() {
 		return
 	}
-	e.commitComposing()
+	fc.commitComposing()
 	fc.win.Canvas().Focus(e)
 
 	mid := fyne.CurrentApp().Driver().AbsolutePositionForObject(e).X + e.Size().Width/2
@@ -494,51 +498,19 @@ func (e *editor) scrollBy(d float32) {
 
 // MARK: 日本語入力
 
-// inputMethod は、OS の日本語入力とのやりとり。
-type inputMethod interface {
-	available() bool                // 変換の様子を確かめられるか
-	marked() (text string, on bool) // 変換中の文字列と、変換中かどうか
-	clear()                         // 変換中の文字列を、確定済みとして消す
-	discard()                       // 日本語入力側にも、変換をやめるように伝える
-	setCaret(x, y, h float32)       // 候補ウィンドウを出す位置（ウィンドウの左上から、ポイント単位）
-}
-
 // watchComposing は、変換中の文字列が変わったら描き直す。
-// GLFW は変換の様子を知らせてくれないので、キーを押したあとと変換中だけ、こちらから確かめる。
 func (e *editor) watchComposing() {
-	if !ime.available() {
-		return
-	}
-	scale := e.fc.win.Canvas().Scale()
 	p, h := e.caretPosition()
-	ime.setCaret(p.X*scale, p.Y*scale, h*scale)
-	if e.watching {
-		return
-	}
-	e.watching = true
-	go e.pollComposing()
-}
-
-func (e *editor) pollComposing() {
-	fyne.Do(func() { // キーの処理がすべて終わってから実行される
-		s, on := ime.marked()
-		if s != e.composing {
-			e.composing = s
-			e.Refresh()
-		}
-		if !on {
-			e.watching = false
-			return
-		}
-		time.AfterFunc(50*time.Millisecond, e.pollComposing) // ライブ変換はキーを押さなくても進む
-	})
+	e.watch(e.fc.win.Canvas(), p, h, func() bool { return e.focused }, func(string) { e.Refresh() })
 }
 
 // commitComposing は、変換中の文字列をそのまま確定する。カーソルを動かす前や保存の前に呼ぶ。
 func (e *editor) commitComposing() {
-	s, on := ime.marked()
 	e.composing = ""
-	if on {
+	if !e.focused {
+		return // 変換中なのは、検索欄などほかの部品の文字
+	}
+	if s, on := ime.marked(); on {
 		ime.discard()
 		e.insert(s, typeText)
 	}

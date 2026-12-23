@@ -16,6 +16,8 @@ var (
 	colMissingCur = color.NRGBA{R: 128, G: 128, B: 128, A: 100}
 	colInline     = color.NRGBA{R: 255, G: 128, B: 0, A: 150}
 	colMarker     = color.NRGBA{R: 255, G: 200, B: 0, A: 255}
+	colFound      = color.NRGBA{R: 0, G: 170, B: 110, A: 80}
+	colFoundEdge  = color.NRGBA{R: 0, G: 140, B: 90, A: 255}
 	colMarkerCur  = color.NRGBA{R: 255, G: 110, B: 0, A: 255}
 )
 
