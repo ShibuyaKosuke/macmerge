@@ -9,14 +9,18 @@ import (
 	"github.com/ShibuyaKosuke/macmerge/internal/edit"
 )
 
-// findEntry は検索と置換の入力欄。Fyne の Entry に、日本語入力の変換中の扱いとショートカットを足したもの。
+// findEntry は、検索、置換、行番号の入力欄。Fyne の Entry に、日本語入力の変換中の扱いとショートカットを足したもの。
 type findEntry struct {
 	widget.Entry
 	composer
-	bar     *findBar
+	fc      *fileCompare
 	focused bool
 	changed func()             // 文字列が変わったとき（変換中は呼ばない）
 	submit  func(forward bool) // Enter（⇧Enter なら false）
+	escape  func()             // Esc
+	entered func()             // この欄に移ったとき（無ければ nil）
+	undo    func() bool        // 欄の文字より先に元に戻すものがあれば、戻して true を返す（無ければ nil）
+	redo    func() bool
 
 	inserted bool   // 変換中の文字列を、欄に差し込んで見せているか
 	base     string // 差し込む前の内容
@@ -29,8 +33,8 @@ var (
 	_ desktop.Keyable   = (*findEntry)(nil)
 )
 
-func newFindEntry(b *findBar) *findEntry {
-	e := &findEntry{bar: b}
+func newFindEntry(fc *fileCompare) *findEntry {
+	e := &findEntry{fc: fc}
 	e.ExtendBaseWidget(e)
 	e.OnChanged = func(string) {
 		if !e.inserted {
@@ -52,7 +56,9 @@ func (e *findEntry) selectAll() { e.Entry.TypedShortcut(&fyne.ShortcutSelectAll{
 
 func (e *findEntry) FocusGained() {
 	e.focused = true
-	e.bar.field = e
+	if e.entered != nil {
+		e.entered()
+	}
 	e.Entry.FocusGained()
 }
 
@@ -83,9 +89,9 @@ func (e *findEntry) TypedKey(k *fyne.KeyEvent) {
 	case fyne.KeyReturn, fyne.KeyEnter:
 		e.submit(!shiftHeld())
 	case fyne.KeyF3:
-		e.bar.step(!shiftHeld())
+		e.fc.find.step(!shiftHeld())
 	case fyne.KeyEscape:
-		e.bar.close()
+		e.escape()
 	default:
 		e.Entry.TypedKey(k)
 	}
@@ -95,18 +101,18 @@ func (e *findEntry) TypedShortcut(s fyne.Shortcut) {
 	e.commitComposing()
 	switch s.(type) {
 	case *fyne.ShortcutUndo:
-		if e.bar.undo() {
+		if e.undo != nil && e.undo() {
 			return
 		}
 	case *fyne.ShortcutRedo:
-		if e.bar.redo() {
+		if e.redo != nil && e.redo() {
 			return
 		}
 	}
-	if s.ShortcutName() == redoName && e.bar.redo() {
+	if s.ShortcutName() == redoName && e.redo != nil && e.redo() {
 		return
 	}
-	if f := e.bar.common[s.ShortcutName()]; f != nil {
+	if f := e.fc.common[s.ShortcutName()]; f != nil {
 		f()
 		return
 	}
@@ -155,7 +161,7 @@ func (e *findEntry) watchComposing() {
 	x := pad + fyne.MeasureText(before, textSize(), e.TextStyle).Width
 	x = min(x, e.Size().Width-pad) // 長くて横にスクロールしているときは、右端とみなす
 	at := fyne.CurrentApp().Driver().AbsolutePositionForObject(e).AddXY(x, pad)
-	e.watch(e.bar.fc.win.Canvas(), at, e.Size().Height-pad*2, func() bool { return e.focused }, e.showComposing)
+	e.watch(e.fc.win.Canvas(), at, e.Size().Height-pad*2, func() bool { return e.focused }, e.showComposing)
 }
 
 // commitComposing は、変換中の文字列をそのまま確定する。
