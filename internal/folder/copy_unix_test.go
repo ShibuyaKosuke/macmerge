@@ -15,6 +15,7 @@ import (
 )
 
 // limitFileSize は、このテストの間、size バイトより先の書き込みを失敗させる（ディスクがいっぱいになる代わり）。
+// go test が裏で書く記録（数百 KB）も止まるとテストが失敗するので、size はそれより十分大きくする。
 func limitFileSize(t *testing.T, size uint64) {
 	t.Helper()
 	var old syscall.Rlimit
@@ -39,10 +40,10 @@ func limitFileSize(t *testing.T, size uint64) {
 func TestCopyFileWriteFails(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
-	write(t, src, strings.Repeat("new\n", 50_000))
+	write(t, src, strings.Repeat("new\n", 400_000))
 	write(t, filepath.Join(dir, "B", "dst"), "important")
 	before := snapshot(t, dir)
-	limitFileSize(t, 64<<10)
+	limitFileSize(t, 1<<20)
 	for _, name := range []string{"dst", "new"} {
 		if err := CopyFile(src, filepath.Join(dir, "B", name)); !errors.Is(err, syscall.EFBIG) {
 			t.Errorf("%s: %v", name, err)

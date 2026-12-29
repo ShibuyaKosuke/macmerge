@@ -48,7 +48,7 @@ jobs:
           {
             echo "成功 $(count PASS) / 失敗 $(count FAIL) / 飛ばし $(count SKIP)"
             echo '```'
-            grep -E '^ *--- (FAIL|SKIP):|^FAIL' "$log" || echo 'なし'
+            grep -E '^ *--- (FAIL|SKIP):|^(FAIL|panic:|testing:)' "$log" || echo 'なし'
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$(count SKIP)" != 0 ]; then
