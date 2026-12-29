@@ -33,7 +33,7 @@ func openClickTest(t *testing.T, n int) *folderCompare {
 	fv := &folderCompare{app: app, left: left, right: right, selected: -1}
 	fv.win = app.NewWindow("test")
 	fv.build()
-	fv.items = folder.Compare(left, right)
+	fv.items, fv.err = folder.Compare(left, right)
 	fv.applyFilter()
 	fv.win.Resize(fyne.NewSize(1100, 700)) // 行がそろってから配置する（先だとスクロールできる範囲が決まらない）
 	return fv

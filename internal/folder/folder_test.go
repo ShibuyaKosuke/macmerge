@@ -27,7 +27,11 @@ func TestCompare(t *testing.T) {
 	write(t, filepath.Join(l, ".git/config"), "hidden")
 
 	got := map[string]Status{}
-	for _, it := range Compare(l, r) {
+	items, err := Compare(l, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
 		got[it.Rel] = it.Status
 	}
 	want := map[string]Status{

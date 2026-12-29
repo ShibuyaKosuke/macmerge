@@ -60,7 +60,7 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 
 オプションはパスの前後どちらに書いても構いません。`-` で始まるパスは `--` の後ろに書きます。
 
-**終了コード**（`diff` コマンドと同じ）: `0` 差異なし / `1` 差異あり / `2` エラー（エラー内容は標準エラー出力）
+**終了コード**（`diff` コマンドと同じ）: `0` 差異なし / `1` 差異あり / `2` エラー、または読めないフォルダがあり比べきれなかった（エラー内容は標準エラー出力）
 
 ### 出力例（ディレクトリ、`--only-diff --hunks`）
 
@@ -69,7 +69,7 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
   "type": "directory",
   "left": "/path/A",
   "right": "/path/B",
-  "summary": { "total": 4, "identical": 1, "different": 1, "leftOnly": 1, "rightOnly": 1 },
+  "summary": { "total": 4, "identical": 1, "different": 1, "leftOnly": 1, "rightOnly": 1, "unreadable": 0 },
   "items": [
     { "path": "new.txt", "status": "rightOnly",
       "right": { "size": 2, "modified": "2026-12-15T11:44:27+09:00" } },
@@ -87,7 +87,9 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 }
 ```
 
-- `status`: `identical` / `different` / `leftOnly` / `rightOnly`
+- `status`: `identical` / `different` / `leftOnly` / `rightOnly` / `unreadable`
+- `unreadable` は、読めないフォルダがあって比べられなかったもの。理由が `error` に付き、終了コードは `2` になる。読めないフォルダは `kind` が `unreadableDirectory`、名前しか分からないファイルは `unreadableFile`（`size` と `modified` は付かない）。片側にあるかどうか分からないファイルは、分かる側だけを出力する
+- 比較するディレクトリ自体を読めないときは、JSON を出力せず、終了コード `2` を返す
 - `path` はルートからの相対パス（区切りは `/`）。隠しファイル・隠しフォルダは対象外
 - リンクには `link`（書かれているリンク先）が付く。ファイルでなければ `kind` も付き、`directory` はフォルダ、`broken` は開けないリンク。途中のフォルダがリンクなら `viaLink` が `true`
 - `summary` は `--only-diff` を付けても全件の集計
@@ -191,7 +193,9 @@ macmerge-cli --only-diff A B    # --json は不要（常に JSON）
 
 - サブフォルダを含めて再帰的に比較（隠しファイル・隠しフォルダは除外）
 - 比較するフォルダは、シンボリックリンク（`/tmp` など）でもよい。中にあるリンクの扱いは下の表のとおり
-- 結果を「同一 / 相違 / 左のみ / 右のみ」で色分け
+- 結果を「同一 / 相違 / 左のみ / 右のみ / 比較不可」で色分け
+- 権限がないなどで読めないフォルダは、空のフォルダと区別する。そのフォルダと、中にあるか分からないファイルは「比較不可」とし、行を選ぶと理由が画面の下に出る。コピーはしない
+- 比較するフォルダ自体を読めないときは、一覧の代わりに理由を表示
 - ダブルクリック（または ⌘Return）でファイル比較を開く
 - 左右へのコピー（上書き前に確認。左右が同じファイルを指すときはコピーしない）
 - コピーは、全部書き終えてから入れ替える。ディスクがいっぱいになるなど、途中で失敗しても、コピー先のファイルは元のまま残る（上書きでも、コピーするファイルと同じ大きさの空き容量が要る）

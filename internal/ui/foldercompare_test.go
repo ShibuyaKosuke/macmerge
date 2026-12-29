@@ -18,7 +18,7 @@ func openFolderTest(t *testing.T, left, right string) *folderCompare {
 	fv := &folderCompare{app: app, left: left, right: right, selected: -1, background: func(f func()) { f() }}
 	fv.win = app.NewWindow("test")
 	fv.build()
-	fv.items = folder.Compare(left, right)
+	fv.items, fv.err = folder.Compare(left, right)
 	fv.applyFilter()
 	return fv
 }

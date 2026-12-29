@@ -37,7 +37,7 @@ const usage = `使い方:
   -h, --help    このヘルプを表示する
 
 終了コード:
-  0 = 差異なし / 1 = 差異あり / 2 = エラー
+  0 = 差異なし / 1 = 差異あり / 2 = エラー（読めないフォルダがあり、比べきれなかったときも）
 `
 
 // Options はコマンドラインオプション。
@@ -49,11 +49,11 @@ type Options struct {
 
 // FileInfo はファイル 1 つ分の情報。
 type FileInfo struct {
-	Size     int64     `json:"size"`
-	Modified time.Time `json:"modified"`
+	Size     *int64     `json:"size,omitempty"` // 読めず、分からないときは出力しない（0 バイトは出力する）
+	Modified *time.Time `json:"modified,omitempty"`
 
 	// ディレクトリ比較で、ファイル以外のものやリンクのときだけ出力する
-	Kind    string `json:"kind,omitempty"`    // directory | broken（開けないリンク）
+	Kind    string `json:"kind,omitempty"`    // directory | broken（開けないリンク） | unreadableDirectory | unreadableFile
 	Link    string `json:"link,omitempty"`    // リンクに書かれているリンク先
 	ViaLink bool   `json:"viaLink,omitempty"` // 途中のディレクトリがリンク
 }
@@ -100,7 +100,7 @@ type EncodingInfo struct {
 // Item はディレクトリ比較の 1 ファイル分。
 type Item struct {
 	Path   string    `json:"path"`
-	Status string    `json:"status"` // identical | different | leftOnly | rightOnly
+	Status string    `json:"status"` // identical | different | leftOnly | rightOnly | unreadable（読めないフォルダがあり、比べられない）
 	Left   *FileInfo `json:"left,omitempty"`
 	Right  *FileInfo `json:"right,omitempty"`
 	Binary bool      `json:"binary,omitempty"`
@@ -118,6 +118,8 @@ type Summary struct {
 	Different int `json:"different"`
 	LeftOnly  int `json:"leftOnly"`
 	RightOnly int `json:"rightOnly"`
+
+	Unreadable int `json:"unreadable"` // 読めないフォルダがあり、比べられなかった数
 }
 
 // DirReport はディレクトリ比較の結果。
@@ -215,9 +217,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	var report any
 	code := ExitSame
 	if li.IsDir() {
-		rep := CompareDirs(left, right, opt)
+		rep, err := CompareDirs(left, right, opt)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return ExitError
+		}
 		if rep.Summary.Total != rep.Summary.Identical {
 			code = ExitDiff
+		}
+		if n := rep.Summary.Unreadable; n > 0 {
+			fmt.Fprintf(stderr, "読めないフォルダがあるため、%d 件を比べられませんでした\n", n)
+			code = ExitError
 		}
 		report = rep
 	} else {
@@ -248,15 +258,21 @@ func statusName(s folder.Status) string {
 		return "different"
 	case folder.LeftOnly:
 		return "leftOnly"
-	default:
+	case folder.RightOnly:
 		return "rightOnly"
+	default:
+		return "unreadable"
 	}
 }
 
-// CompareDirs はディレクトリを比較してレポートを作る。
-func CompareDirs(left, right string, opt Options) DirReport {
+// CompareDirs はディレクトリを比較してレポートを作る。left か right 自体を読めないときはエラーを返す。
+func CompareDirs(left, right string, opt Options) (DirReport, error) {
 	rep := DirReport{Type: "directory", Left: left, Right: right, Items: []Item{}}
-	for _, it := range folder.Compare(left, right) {
+	items, err := folder.Compare(left, right)
+	if err != nil {
+		return rep, err
+	}
+	for _, it := range items {
 		rep.Summary.Total++
 		switch it.Status {
 		case folder.Identical:
@@ -267,6 +283,8 @@ func CompareDirs(left, right string, opt Options) DirReport {
 			rep.Summary.LeftOnly++
 		case folder.RightOnly:
 			rep.Summary.RightOnly++
+		case folder.Unreadable:
+			rep.Summary.Unreadable++
 		}
 		if opt.OnlyDiff && it.Status == folder.Identical {
 			continue
@@ -279,6 +297,7 @@ func CompareDirs(left, right string, opt Options) DirReport {
 		if it.HasRight {
 			item.Right = itemInfo(it.Right, it.RightSize, it.RightTime)
 		}
+		item.Error = it.UnreadableReason()
 		if opt.Hunks && it.Status == folder.Different && it.Left.Kind == folder.File && it.Right.Kind == folder.File {
 			rel := filepath.FromSlash(it.Rel)
 			d, err := compareText(filepath.Join(left, rel), filepath.Join(right, rel))
@@ -289,7 +308,7 @@ func CompareDirs(left, right string, opt Options) DirReport {
 		}
 		rep.Items = append(rep.Items, item)
 	}
-	return rep
+	return rep, nil
 }
 
 // CompareFiles はファイル 2 つを比較してレポートを作る（行単位の差分付き）。
@@ -313,8 +332,15 @@ func CompareFiles(left, right string) FileReport {
 }
 
 func itemInfo(e folder.Entry, size int64, mod time.Time) *FileInfo {
-	kind := map[folder.Kind]string{folder.Folder: "directory", folder.Broken: "broken"}[e.Kind]
-	return &FileInfo{Size: size, Modified: mod, Kind: kind, Link: e.Link, ViaLink: e.Via}
+	kind := map[folder.Kind]string{
+		folder.Folder: "directory", folder.Broken: "broken",
+		folder.UnreadableFolder: "unreadableDirectory", folder.UnreadableFile: "unreadableFile",
+	}[e.Kind]
+	info := &FileInfo{Kind: kind, Link: e.Link, ViaLink: e.Via}
+	if !mod.IsZero() {
+		info.Size, info.Modified = &size, &mod
+	}
+	return info
 }
 
 func fileInfo(path string) *FileInfo {
@@ -322,7 +348,8 @@ func fileInfo(path string) *FileInfo {
 	if err != nil {
 		return nil
 	}
-	return &FileInfo{Size: st.Size(), Modified: st.ModTime()}
+	size, mod := st.Size(), st.ModTime()
+	return &FileInfo{Size: &size, Modified: &mod}
 }
 
 // textDiff は、違うファイル 2 つをテキストとして比べた結果。

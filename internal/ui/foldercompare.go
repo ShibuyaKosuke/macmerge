@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"time"
 
@@ -24,6 +26,7 @@ type folderCompare struct {
 	win           fyne.Window
 	left, right   string
 	items         []folder.Item
+	err           error // 左右のフォルダ自体を読めず、比べられなかった理由
 	visible       []folder.Item
 	hideIdentical bool
 	selected      int          // visible 内の行（無いとき -1）
@@ -37,6 +40,9 @@ type folderCompare struct {
 
 	counts   string // 画面の下に出す件数
 	table    *widget.Table
+	failed   *widget.Label   // 比べられなかったとき、一覧の代わりに出す
+	notice   *fyne.Container // 読めないフォルダがあることの知らせ。あるときだけ出す
+	noticeOf *widget.Label
 	status   *widget.Label
 	progress *widget.ProgressBarInfinite
 }
@@ -85,7 +91,7 @@ func (l *cellLabel) MouseUp(e *desktop.MouseEvent) {
 
 func importance(s folder.Status) widget.Importance {
 	switch s {
-	case folder.Different:
+	case folder.Different, folder.Unreadable:
 		return widget.DangerImportance
 	case folder.LeftOnly:
 		return widget.WarningImportance
@@ -96,10 +102,10 @@ func importance(s folder.Status) widget.Importance {
 }
 
 func formatTime(it folder.Item, left bool) string {
-	if left && it.HasLeft {
+	if left && it.HasLeft && !it.LeftTime.IsZero() {
 		return it.LeftTime.Format("2006/01/02 15:04")
 	}
-	if !left && it.HasRight {
+	if !left && it.HasRight && !it.RightTime.IsZero() {
 		return it.RightTime.Format("2006/01/02 15:04")
 	}
 	return ""
@@ -168,16 +174,24 @@ func (fv *folderCompare) build() {
 	paths := widget.NewLabel(fv.left + "  ↔  " + fv.right)
 	paths.Truncation = fyne.TextTruncateEllipsis
 
+	fv.failed = widget.NewLabel("")
+	fv.failed.Wrapping = fyne.TextWrapWord
+	fv.failed.Hide()
+	fv.noticeOf = widget.NewLabel("")
+	fv.noticeOf.Truncation = fyne.TextTruncateEllipsis
+	fv.notice = container.NewBorder(nil, nil, widget.NewIcon(theme.WarningIcon()), nil, fv.noticeOf)
+	fv.notice.Hide()
+
 	fv.status = widget.NewLabel("")
 	fv.status.Truncation = fyne.TextTruncateEllipsis
 	fv.progress = widget.NewProgressBarInfinite()
 	fv.progress.Hide()
 
 	fv.win.SetContent(container.NewBorder(
-		container.NewVBox(toolbar, paths, widget.NewSeparator()),
+		container.NewVBox(toolbar, paths, fv.notice, widget.NewSeparator()),
 		container.NewVBox(widget.NewSeparator(), fv.progress, fv.status),
 		nil, nil,
-		fv.table,
+		fv.table, container.NewVBox(fv.failed), // 同じ場所に重ねて、どちらかだけを出す
 	))
 
 	addShortcut(fv.win, fyne.KeyR, fyne.KeyModifierShortcutDefault, fv.rescan)
@@ -190,9 +204,9 @@ func (fv *folderCompare) rescan() {
 	fv.status.SetText("比較中…")
 	left, right := fv.left, fv.right
 	fv.background(func() {
-		items := folder.Compare(left, right)
+		items, err := folder.Compare(left, right)
 		fyne.Do(func() {
-			fv.items = items
+			fv.items, fv.err = items, err
 			fv.progress.Stop()
 			fv.progress.Hide()
 			fv.applyFilter()
@@ -218,7 +232,31 @@ func (fv *folderCompare) applyFilter() {
 	}
 	fv.counts = fmt.Sprintf("相違 %d   左のみ %d   右のみ %d   同一 %d",
 		counts[folder.Different], counts[folder.LeftOnly], counts[folder.RightOnly], counts[folder.Identical])
+	unreadable := counts[folder.Unreadable]
+	if unreadable > 0 {
+		fv.counts = fmt.Sprintf("比較不可 %d   ", unreadable) + fv.counts
+		fv.noticeOf.SetText(fmt.Sprintf("読めないフォルダがあるため、%d 件を比べられませんでした。行を選ぶと、理由が画面の下に出ます。", unreadable))
+	}
+	if fv.err != nil {
+		fv.counts = "比較できませんでした" // 0 件と出すと、違いが無いように見える
+		fv.failed.SetText(failedText(fv.err))
+	}
+	setVisible(fv.table, fv.err == nil)
+	setVisible(fv.failed, fv.err != nil)
+	if on := unreadable > 0; fv.notice.Visible() != on {
+		setVisible(fv.notice, on)
+		fv.win.Content().Refresh() // この 1 行の分だけ、一覧の位置を変える
+	}
 	fv.updateStatus()
+}
+
+// failedText は、左右のフォルダ自体を読めなかったときに、一覧の代わりに出す文章。
+func failedText(err error) string {
+	text := "フォルダを読めないため、比較できませんでした。\n\n" + err.Error()
+	if errors.Is(err, fs.ErrPermission) {
+		text += "\n\nFinder の「情報を見る」の「共有とアクセス権」か、システム設定の「プライバシーとセキュリティ」で、このフォルダを読めるようにしてください。"
+	}
+	return text + "\n\n読めるようになったら「再スキャン」を押してください。"
 }
 
 // mouseDown は 1 回目の押下でセルを選び、2 回目（ダブルクリック）なら 1 回目の行を開く準備をする。
@@ -245,10 +283,13 @@ func (fv *folderCompare) mouseUp() {
 	}
 }
 
-// updateStatus は件数を出す。選んだ行にリンクがあれば、リンク先も出す。
+// updateStatus は件数を出す。選んだ行を比べられなかったならその理由を、リンクがあればリンク先も出す。
 func (fv *folderCompare) updateStatus() {
 	text := fv.counts
 	if it, ok := fv.selectedItem(); ok {
+		if reason := it.UnreadableReason(); reason != "" {
+			text = reason + "   |   " + text // 長いと後ろが切れるので、先に出す
+		}
 		for _, s := range []struct {
 			name string
 			e    folder.Entry
@@ -264,10 +305,16 @@ func (fv *folderCompare) updateStatus() {
 	fv.status.SetText(text)
 }
 
-// linkNote は、リンクの行の名前のあとに付ける説明を返す（リンクでなければ空）。
+// linkNote は、リンクや、読めないものの行の、名前のあとに付ける説明を返す（どちらでもなければ空）。
 func linkNote(it folder.Item) string {
 	kind := func(e folder.Entry) string {
 		switch {
+		case e.Kind == folder.UnreadableFolder:
+			return "読めないフォルダ"
+		case e.Kind == folder.UnreadableFile:
+			return "読めないファイル"
+		case e.Kind == folder.Unknown:
+			return "読めないフォルダの中"
 		case e.Via:
 			return "リンク先の中"
 		case e.Kind == folder.Broken:
@@ -285,7 +332,7 @@ func linkNote(it folder.Item) string {
 	switch {
 	case l == "" && r == "":
 		return ""
-	case !it.HasLeft || !it.HasRight:
+	case (!it.HasLeft || !it.HasRight) && it.Left.Kind != folder.Unknown && it.Right.Kind != folder.Unknown:
 		return "（" + l + r + "）"
 	case l == r:
 		return "（左右とも" + l + "）"
@@ -313,6 +360,8 @@ func (fv *folderCompare) openRow(row int) {
 	rel := filepath.FromSlash(it.Rel)
 	left, right := filepath.Join(fv.left, rel), filepath.Join(fv.right, rel)
 	switch {
+	case it.Status == folder.Unreadable:
+		dialog.ShowInformation("比較を開けません", it.Rel+"\n\n"+it.UnreadableReason(), fv.win)
 	case it.Left.Kind == folder.File && it.Right.Kind == folder.File: // 片側に無いファイルも含む
 		ShowFileCompare(fv.app, left, right)
 	case it.HasLeft && it.HasRight && it.Left.Kind == folder.Folder && it.Right.Kind == folder.Folder:
@@ -334,6 +383,9 @@ func (fv *folderCompare) confirmCopy(toRight bool) {
 	}
 	refuse := func(reason string) { dialog.ShowInformation("コピーできません", reason, fv.win) }
 	switch {
+	case it.Status == folder.Unreadable: // コピー先に何があるかを確かめられないときも含む
+		refuse(it.Rel + "\n\n" + it.UnreadableReason())
+		return
 	case !has:
 		refuse("コピー元のファイルがありません。")
 		return

@@ -17,7 +17,10 @@ func symlink(t *testing.T, target, path string) string {
 	return path
 }
 
-func summary(items []Item) string {
+func summary(items []Item, err error) string {
+	if err != nil {
+		return err.Error()
+	}
 	var s []string
 	for _, it := range items {
 		s = append(s, fmt.Sprintf("%s:%v", it.Rel, it.Status))
@@ -59,14 +62,14 @@ func TestCompareLinkedRoots(t *testing.T) {
 	}
 }
 
-// リンク切れのフォルダは空として扱い、そこへのコピーはエラーになること
+// リンク切れのフォルダは、空と取り違えずに比較をやめ、そこへのコピーはエラーになること
 func TestBrokenLinkedRoot(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "A", "f.txt"), "x")
 	broken := symlink(t, "nowhere", filepath.Join(dir, "broken"))
 	loop := symlink(t, "loop", filepath.Join(dir, "loop"))
 	for _, p := range []string{broken, loop} {
-		if got := summary(Compare(filepath.Join(dir, "A"), p)); got != "f.txt:左のみ" {
+		if got := summary(Compare(filepath.Join(dir, "A"), p)); got != "右のフォルダを読めません（フォルダが見つかりません）: "+p {
 			t.Errorf("%s: %s", filepath.Base(p), got)
 		}
 		if err := CopyFile(filepath.Join(dir, "A", "f.txt"), filepath.Join(p, "f.txt")); err == nil {
@@ -117,8 +120,8 @@ func TestCompareLinksInside(t *testing.T) {
 	want := "01-file-link-same:同一 02-file-link-diff:相違 03-links-same-text:同一 04-links-diff-text:相違 " +
 		"05-link-only:左のみ 06-folder-links:同一 07-folder-links-diff:相違 08-folder-same-place:同一 " +
 		"09-folder-and-file:相違 10-broken:同一 11-broken-diff:相違 12-loop:同一 13-up:同一 14-device:相違"
-	items := Compare(a, b)
-	if got := summary(items); got != want {
+	items, err := Compare(a, b)
+	if got := summary(items, err); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	for i, k := range []Kind{File, File, File, File, File, Folder, Folder, Folder, Folder, Broken, Broken, Broken, Folder, Broken} {
@@ -148,8 +151,8 @@ func TestCompareFolderWithLinkedFolder(t *testing.T) {
 	write(t, filepath.Join(b, "f"), "x")
 	symlink(t, "../S", filepath.Join(b, "sub"))
 	const want = "f:%s sub:相違 sub/deep/same:同一 sub/diff:相違 sub/new:%s"
-	got := Compare(a, b)
-	if s := summary(got); s != fmt.Sprintf(want, "右のみ", "左のみ") {
+	got, err := Compare(a, b)
+	if s := summary(got, err); s != fmt.Sprintf(want, "右のみ", "左のみ") {
 		t.Errorf("%s", s)
 	}
 	if s := summary(Compare(b, a)); s != fmt.Sprintf(want, "左のみ", "右のみ") {
