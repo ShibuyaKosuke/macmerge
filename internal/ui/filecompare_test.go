@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/ShibuyaKosuke/macmerge/internal/fileattr"
 )
 
 // openTest は 2 つのファイルを作り、ファイル比較ウィンドウを開いた状態にする。
@@ -327,6 +330,17 @@ func TestFailedSaveKeepsEdits(t *testing.T) {
 	if fc.dirty() {
 		t.Error("保存したのに、未保存の印が残った")
 	}
+}
+
+// 中身は保存できて、ACL だけを戻せなかったときは、知らせたうえで、保存済みとして扱うこと
+func TestSavedWithoutACL(t *testing.T) {
+	fc := openTest(t, "a\n", "b\n")
+	fc.copyAll(true)
+	fc.saved(false, fmt.Errorf("%w（%w）", fileattr.ErrACLLost, os.ErrPermission))
+	if fc.dirty() {
+		t.Error("未保存のまま")
+	}
+	pressDialog(t, fc.win, "OK")
 }
 
 // openReadOnly は、右へコピーしたあと、書き込みが禁止されている右のファイルに保存しようとした状態を作る。

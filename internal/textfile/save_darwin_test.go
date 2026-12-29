@@ -100,28 +100,48 @@ func TestSaveAddsNoInheritedACL(t *testing.T) {
 	}
 }
 
-// 削除を禁止する ACL があると入れ替えられない。そのときも、元のファイルが残り、一時ファイルは残らないこと
+// 削除を禁止する ACL の付いたファイルにも保存でき、作成日と ACL が残り、一時ファイルは残らないこと。
+// 新しいファイルにも、フォルダから同じ ACL が自動で付くことがある
 func TestSaveUndeletable(t *testing.T) {
 	path := writeTemp(t, []byte("old\n"))
+	dir := filepath.Dir(path)
+	created := filepath.Join(dir, "created")
+	t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-RN", dir).Run() }) // 後片付けで消せるように
+	command(t, "/bin/chmod", "+a", "everyone allow read", path)
 	command(t, "/bin/chmod", "+a", "everyone deny delete", path)
-	t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-N", path).Run() })
-	acl, names := aclOf(t, path), fileNames(t, filepath.Dir(path))
-	f, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
+	command(t, "/bin/chmod", "+a", "everyone deny delete,file_inherit,only_inherit", dir)
+	if err := os.Rename(path, path+"-moved"); err == nil {
+		t.Fatal("ACL が効いていない")
 	}
-	f.Lines = []string{"new"}
-	want := "old\n"
-	if err := f.Save(); err == nil {
-		want = "new\n"
+	acl, want := aclOf(t, path), createdAt(t, path)
+	for _, save := range []func(*File) error{(*File).Save, (*File).Overwrite} {
+		for _, p := range []string{path, created} {
+			f, err := Load(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Lines, f.TrailingNewline = append(f.Lines, "new"), true
+			if err := save(f); err != nil {
+				t.Fatalf("%s: %v", filepath.Base(p), err)
+			}
+		}
 	}
-	if got := string(mustRead(t, path)); got != want {
-		t.Errorf("中身 = %q, want %q", got, want)
+	if got := string(mustRead(t, path)); got != "old\nnew\nnew\n" {
+		t.Errorf("中身 = %q", got)
+	}
+	if got := string(mustRead(t, created)); got != "new\nnew\n" {
+		t.Errorf("新しいファイルの中身 = %q", got)
+	}
+	if got := createdAt(t, path); !got.Equal(want) {
+		t.Errorf("作成日 = %v, want %v", got, want)
 	}
 	if got := aclOf(t, path); got != acl {
 		t.Errorf("ACL = %q, want %q", got, acl)
 	}
-	if got := fileNames(t, filepath.Dir(path)); got != names {
-		t.Errorf("ファイル = %q, want %q", got, names)
+	if got := aclOf(t, created); !strings.Contains(got, "inherited deny delete") {
+		t.Errorf("新しいファイルの ACL = %q", got)
+	}
+	if got, want := fileNames(t, dir), "created "+filepath.Base(path); got != want {
+		t.Errorf("ファイル = %q, want %q", got, want)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/ShibuyaKosuke/macmerge/internal/fileattr"
 	"github.com/ShibuyaKosuke/macmerge/internal/folder"
 )
 
@@ -427,7 +428,9 @@ func (fv *folderCompare) confirmCopy(toRight bool) {
 		}
 		if err := folder.CopyFile(path, dst.Path); err != nil {
 			dialog.ShowError(err, fv.win)
-			return
+			if !errors.Is(err, fileattr.ErrACLLost) { // 中身は書き換わっているので、一覧に反映する
+				return
+			}
 		}
 		fv.rescan()
 	}, fv.win)

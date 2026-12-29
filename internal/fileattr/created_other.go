@@ -4,8 +4,5 @@ package fileattr
 
 import "io/fs"
 
-// KeepCreatedAndACL は、Mac だけの処理。Linux の ACL は拡張属性なので、Keep が引き継ぐ。作成日は、変える方法が無い。
-func KeepCreatedAndACL(string, fs.FileInfo, string) error { return nil }
-
-// DropACL は、Mac だけの処理。
-func DropACL(string) {}
+// keepCreated は、Mac だけの処理。Linux には、作成日を変える方法が無い。
+func keepCreated(fs.FileInfo, string) error { return nil }
