@@ -22,7 +22,8 @@ var ErrDestChanged = errors.New("コピー中に、ほかのアプリがコピ�
 // dst がリンクのときも、気づかないうちにリンク先を書き換えないように断る。書き込む場所は Resolve で調べる。
 //
 // 中身は、同じフォルダに作った一時ファイルに全部書けてから、dst と入れ替える。
-// ディスクがいっぱいになるなど、途中で失敗したときは、dst は元のまま残る。
+// ディスクがいっぱいになるなど、途中で失敗したときは、dst は元のまま残る（fileattr.ErrACLLost だけは、入れ替えたあとの失敗）。
+// 上書きでは、dst の持ち主、権限、拡張属性（Finder のタグなど）、作成日、ACL を残す。更新日時は src に合わせる。
 func CopyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -89,7 +90,7 @@ func replace(in io.Reader, info fs.FileInfo, dst string, old fs.FileInfo) (err e
 	defer func() {
 		if err != nil {
 			out.Close() // 閉じたあとなら、何も起きない
-			_ = os.Remove(tmp)
+			fileattr.Remove(tmp)
 		}
 	}()
 	if old != nil {
@@ -116,7 +117,7 @@ func replace(in io.Reader, info fs.FileInfo, dst string, old fs.FileInfo) (err e
 	if !unchanged(dst, old) {
 		return ErrDestChanged
 	}
-	return os.Rename(tmp, dst)
+	return fileattr.Replace(tmp, dst, old)
 }
 
 // createTemp は、dir に書き込み用の一時ファイルを作る。
@@ -143,7 +144,7 @@ func unchanged(dst string, old fs.FileInfo) bool {
 
 // copyError は、途中で失敗したときのエラーを、理由とコピー先の状態が分かる文にする。
 func copyError(err error, overwrite bool) error {
-	if errors.Is(err, ErrDestChanged) {
+	if errors.Is(err, ErrDestChanged) || errors.Is(err, fileattr.ErrACLLost) {
 		return err
 	}
 	state := "コピー先にファイルは作っていません"

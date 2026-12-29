@@ -19,6 +19,7 @@ import (
 
 	"github.com/ShibuyaKosuke/macmerge/internal/diff"
 	"github.com/ShibuyaKosuke/macmerge/internal/edit"
+	"github.com/ShibuyaKosuke/macmerge/internal/fileattr"
 	"github.com/ShibuyaKosuke/macmerge/internal/folder"
 	"github.com/ShibuyaKosuke/macmerge/internal/textfile"
 )
@@ -733,9 +734,12 @@ func (fc *fileCompare) saved(left bool, err error) {
 		fc.askChangedOnDisk(left)
 	case errors.Is(err, textfile.ErrDoubtfulEncoding):
 		fc.askEncoding(left)
-	case err != nil:
+	case err != nil && !errors.Is(err, fileattr.ErrACLLost):
 		dialog.ShowError(err, fc.win)
 	default:
+		if err != nil { // 中身は保存できている
+			dialog.ShowError(err, fc.win)
+		}
 		fc.markSynced(left)
 		fc.updateHeader()
 	}
