@@ -148,7 +148,11 @@ func (e *editor) TypedKey(k *fyne.KeyEvent) {
 	case fyne.KeyF3:
 		fc.find.step(!ext)
 	case fyne.KeyEscape:
-		fc.find.close()
+		if fc.jump.box.Visible() {
+			fc.jump.close()
+		} else {
+			fc.find.close()
+		}
 	}
 }
 
@@ -468,6 +472,8 @@ func (e *editor) showMenu(at fyne.Position, c caret, row int) {
 		fyne.NewMenuItem("ペースト", e.paste),
 		fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("すべてを選択", e.selectAll),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("行番号へ移動…", fc.jump.open),
 	), fc.win.Canvas(), at)
 }
 
@@ -494,6 +500,14 @@ func (e *editor) scrolled(ev *fyne.ScrollEvent) {
 func (e *editor) scrollBy(d float32) {
 	bottom := e.rowPitch()*float32(e.Length()) - theme.Padding() - e.Size().Height
 	e.ScrollToOffset(min(max(e.GetScrollOffset()+d, 0), max(bottom, 0)))
+}
+
+// centerRow は、表示行 row が見えていなければ、真ん中に来るようにスクロールする。前後の行も見えるようにするため。
+func (e *editor) centerRow(row int) {
+	at := float32(row)*e.rowPitch() - e.GetScrollOffset()
+	if at < 0 || at+rowHeight() > e.Size().Height {
+		e.scrollBy(at - (e.Size().Height-rowHeight())/2)
+	}
 }
 
 // MARK: 日本語入力

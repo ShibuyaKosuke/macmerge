@@ -28,7 +28,6 @@ type findBar struct {
 	label       *widget.Label
 	steps       []*widget.Button // 前へ・次へ・置換・すべて置換
 	rangeBtn    *widget.Button   // 選択範囲を置換
-	common      map[string]func()
 
 	opts   edit.Query // 検索の条件（Text は使わない）
 	search *edit.Searcher
@@ -52,9 +51,13 @@ type findBar struct {
 }
 
 func newFindBar(fc *fileCompare) *findBar {
-	b := &findBar{fc: fc, common: map[string]func(){}, left: true}
-	b.query, b.with = newFindEntry(b), newFindEntry(b)
+	b := &findBar{fc: fc, left: true}
+	b.query, b.with = newFindEntry(fc), newFindEntry(fc)
 	b.field = b.query
+	for _, e := range []*findEntry{b.query, b.with} {
+		e.entered = func() { b.field = e }
+		e.escape, e.undo, e.redo = b.close, b.undo, b.redo
+	}
 	b.query.SetPlaceHolder("検索")
 	b.with.SetPlaceHolder("置換後の文字列（空なら消す）")
 	b.query.changed = b.restart
