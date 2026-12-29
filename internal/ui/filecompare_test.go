@@ -302,3 +302,29 @@ func TestConflictAskedOnce(t *testing.T) {
 		t.Errorf("ダイアログの数 = %d, want 1", n)
 	}
 }
+
+// 保存に失敗しても、編集した内容と未保存の印が残り、あとから保存し直せること
+func TestFailedSaveKeepsEdits(t *testing.T) {
+	fc := openTest(t, "a\nL\n", "a\nR\n")
+	block := fc.rightPath + ".macmerge-tmp"
+	if err := os.Mkdir(block, 0o755); err != nil { // 一時ファイルを作れなくして、失敗させる
+		t.Fatal(err)
+	}
+	fc.copyCurrent(true)
+	fc.saveAll()
+	wantFile(t, fc.rightPath, "a\nR\n")
+	if !fc.rightDirty || fc.saveR.Disabled() {
+		t.Error("保存できていないのに、保存済みの扱いになった")
+	}
+	if got := fc.right.Serialize(); got != "a\nL\n" {
+		t.Errorf("編集した内容が変わった: %q", got)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	fc.saveAll()
+	wantFile(t, fc.rightPath, "a\nL\n")
+	if fc.dirty() {
+		t.Error("保存したのに、未保存の印が残った")
+	}
+}

@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
@@ -447,18 +449,51 @@ func (f *File) write(data []byte) error {
 	} else if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("%s: %w", filepath.Base(path), ErrBrokenLink)
 	}
+	if err := replaceFile(path, data); err != nil {
+		return saveError(err)
+	}
+	f.Exists = true
+	f.diskSum = sha256.Sum256(data)
+	return nil
+}
+
+// replaceFile は、data を同じフォルダの一時ファイルに全部書けてから、path と入れ替える。
+// 途中で失敗したときは、path は元のまま残し、書きかけの一時ファイルは消す。
+func replaceFile(path string, data []byte) (err error) {
 	tmp := path + ".macmerge-tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			out.Close() // 閉じたあとなら、何も起きない
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := out.Write(data); err != nil {
+		return err
+	}
+	// ネットワーク上のディスクなどでは、空きが足りないことが、書き終えてから分かる。入れ替える前に確かめる
+	if err := out.Sync(); err != nil && !errors.Is(err, errors.ErrUnsupported) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTTY) {
+		return err
+	}
+	if err := out.Close(); err != nil {
 		return err
 	}
 	if info, err := os.Stat(path); err == nil {
 		_ = os.Chmod(tmp, info.Mode().Perm())
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	return os.Rename(tmp, path)
+}
+
+// saveError は、空き容量が足りないときのエラーを、理由とファイルの状態が分かる文にする。
+func saveError(err error) error {
+	if !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EDQUOT) {
 		return err
 	}
-	f.Exists = true
-	f.diskSum = sha256.Sum256(data)
-	return nil
+	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+		err = pe.Err // もう無い一時ファイルの名前は見せない
+	}
+	return fmt.Errorf("空き容量が足りないため、保存しませんでした。\n元のファイルは変わっていません。画面の内容も残っています。\n空きを作ってから、もう一度保存してください。\n\n（%w）", err)
 }
