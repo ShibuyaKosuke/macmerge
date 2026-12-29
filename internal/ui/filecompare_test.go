@@ -328,3 +328,65 @@ func TestFailedSaveKeepsEdits(t *testing.T) {
 		t.Error("保存したのに、未保存の印が残った")
 	}
 }
+
+// openReadOnly は、右へコピーしたあと、書き込みが禁止されている右のファイルに保存しようとした状態を作る。
+func openReadOnly(t *testing.T) *fileCompare {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("管理者は、書き込みを禁止したファイルにも書ける")
+	}
+	fc := openTest(t, "same\nL\n", "same\nR\n")
+	if err := os.Chmod(fc.rightPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	fc.copyCurrent(true)
+	fc.saveAll()
+	fc.saveAll() // 続けて押しても、確認は重ならない
+	if n := len(fc.win.Canvas().Overlays().List()); n != 1 {
+		t.Fatalf("ダイアログの数 = %d, want 1", n)
+	}
+	return fc
+}
+
+// 書き込みが禁止されているファイルは上書きせず、禁止を外せば、残っている内容をそのまま保存できること
+func TestReadOnlyCancelThenSave(t *testing.T) {
+	fc := openReadOnly(t)
+	pressDialog(t, fc.win, "キャンセル")
+	wantFile(t, fc.rightPath, "same\nR\n")
+	if !fc.rightDirty || fc.right.Lines[1] != "L" {
+		t.Error("画面の変更が残っていない")
+	}
+	if err := os.Chmod(fc.rightPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fc.saveAll()
+	wantFile(t, fc.rightPath, "same\nL\n")
+	if fc.dirty() {
+		t.Error("保存したのに、未保存の印が残った")
+	}
+}
+
+func TestReadOnlySaveCopy(t *testing.T) {
+	fc := openReadOnly(t)
+	pressDialog(t, fc.win, "別ファイルに保存")
+	wantFile(t, fc.rightPath, "same\nR\n")
+	wantFile(t, fc.rightPath+"-macmerge-1", "same\nL\n")
+	if !fc.rightDirty {
+		t.Error("元のファイルには保存していないのに、未保存の印が消えた")
+	}
+}
+
+// ほかのアプリの変更を上書きすると選んでも、書き込みが禁止されていれば上書きしないこと
+func TestConflictOverwriteReadOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("管理者は、書き込みを禁止したファイルにも書ける")
+	}
+	fc := openConflict(t)
+	if err := os.Chmod(fc.rightPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	pressDialog(t, fc.win, "上書き保存")
+	pressDialog(t, fc.win, "別ファイルに保存")
+	wantFile(t, fc.rightPath, "theirs 1\ntheirs 2\ntheirs 3\n")
+	wantFile(t, fc.rightPath+"-macmerge-1", "same\nL\n")
+}

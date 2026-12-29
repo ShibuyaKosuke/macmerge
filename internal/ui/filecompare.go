@@ -721,7 +721,14 @@ func (fc *fileCompare) file(left bool) *textfile.File {
 }
 
 func (fc *fileCompare) save(left bool) {
-	switch err := fc.file(left).Save(); {
+	fc.saved(left, fc.file(left).Save())
+}
+
+// saved は、保存した結果に合わせて画面を変える。保存できなかったときは、理由に合わせて、どうするかを選んでもらう。
+func (fc *fileCompare) saved(left bool, err error) {
+	switch {
+	case errors.Is(err, textfile.ErrReadOnly):
+		fc.askReadOnly(left)
 	case errors.Is(err, textfile.ErrChangedOnDisk):
 		fc.askChangedOnDisk(left)
 	case errors.Is(err, textfile.ErrDoubtfulEncoding):
@@ -749,12 +756,19 @@ func (fc *fileCompare) askChangedOnDisk(left bool) {
 }
 
 func (fc *fileCompare) overwrite(left bool) {
-	if err := fc.file(left).Overwrite(); err != nil {
-		dialog.ShowError(err, fc.win)
-		return
-	}
-	fc.markSynced(left)
-	fc.updateHeader()
+	fc.saved(left, fc.file(left).Overwrite())
+}
+
+// askReadOnly は、書き込みが禁止されているファイルの代わりに、別のファイルに保存するかを選んでもらう。
+func (fc *fileCompare) askReadOnly(left bool) {
+	msg := widget.NewLabel(filepath.Base(fc.file(left).Path) + " は、書き込みが禁止されています。まだ保存していません。\n\n" +
+		"・別ファイルに保存: この画面の内容を新しいファイルに保存します。元のファイルは変わりません。\n" +
+		"・元のファイルに保存したいとき: 「キャンセル」を押し、Finder の「情報を見る」でロックを外すか、\n" +
+		"　アクセス権を「読み/書き」に変えてから、もう一度保存してください。")
+	fc.choose("書き込みが禁止されています", msg, left,
+		choice{"キャンセル", widget.MediumImportance, func() {}},
+		choice{"別ファイルに保存", widget.HighImportance, func() { fc.saveCopy(left) }},
+	)
 }
 
 // loadFromDisk は片側だけを読み込み直す。反対側の未保存の変更はそのまま残し、

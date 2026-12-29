@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/ShibuyaKosuke/macmerge/internal/fileattr"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
@@ -64,6 +65,9 @@ var ErrChangedOnDisk = errors.New("開いたあとに、別のアプリで変更
 
 // ErrBrokenLink は、リンク先の無いシンボリックリンクに保存しようとしたときのエラー。
 var ErrBrokenLink = errors.New("リンク先が見つからないリンクのため、保存できません")
+
+// ErrReadOnly は、書き込みが禁止されているファイルに保存しようとしたときのエラー。
+var ErrReadOnly = errors.New("書き込みが禁止されているため、保存できません")
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
@@ -356,7 +360,7 @@ func (f *File) Save() error {
 	return f.write(data)
 }
 
-// Overwrite は、ほかのアプリの変更があっても上書き保存する。
+// Overwrite は、ほかのアプリの変更があっても上書き保存する。書き込みが禁止されているファイルには、保存しない。
 func (f *File) Overwrite() error {
 	data, err := f.encode()
 	if err != nil {
@@ -386,7 +390,7 @@ func (f *File) SaveCopy() (string, error) {
 			return "", err
 		}
 		if info, err := os.Stat(f.Path); err == nil {
-			_ = out.Chmod(info.Mode().Perm())
+			_ = out.Chmod(info.Mode().Perm() | 0o200) // 元が書き込み禁止でも、新しいファイルは編集できるようにする
 		}
 		_, err = out.Write(data)
 		if cerr := out.Close(); err == nil {
@@ -449,6 +453,9 @@ func (f *File) write(data []byte) error {
 	} else if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("%s: %w", filepath.Base(path), ErrBrokenLink)
 	}
+	if err := checkWritable(path); err != nil {
+		return err
+	}
 	if err := replaceFile(path, data); err != nil {
 		return saveError(err)
 	}
@@ -457,8 +464,24 @@ func (f *File) write(data []byte) error {
 	return nil
 }
 
+// checkWritable は、path に書き込んでよいかを、何も変えずに確かめる。無いファイルは、これから作るので問題なしとする。
+// 入れ替えは、書き込みを禁止したファイルでもできてしまうので、開いて確かめる。
+func checkWritable(path string) error {
+	out, err := os.OpenFile(path, os.O_WRONLY, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("%s: %w", filepath.Base(path), ErrReadOnly)
+	case err != nil:
+		return err
+	}
+	return out.Close()
+}
+
 // replaceFile は、data を同じフォルダの一時ファイルに全部書けてから、path と入れ替える。
 // 途中で失敗したときは、path は元のまま残し、書きかけの一時ファイルは消す。
+// 今あるファイルの持ち主、権限、拡張属性（Finder のタグなど）は、そのまま引き継ぐ。
 func replaceFile(path string, data []byte) (err error) {
 	tmp := path + ".macmerge-tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
@@ -471,6 +494,12 @@ func replaceFile(path string, data []byte) (err error) {
 			_ = os.Remove(tmp)
 		}
 	}()
+	if info, err := os.Stat(path); err == nil {
+		if err := fileattr.Keep(path, info, tmp); err != nil {
+			return err
+		}
+		_ = out.Chmod(info.Mode().Perm())
+	}
 	if _, err := out.Write(data); err != nil {
 		return err
 	}
@@ -480,9 +509,6 @@ func replaceFile(path string, data []byte) (err error) {
 	}
 	if err := out.Close(); err != nil {
 		return err
-	}
-	if info, err := os.Stat(path); err == nil {
-		_ = os.Chmod(tmp, info.Mode().Perm())
 	}
 	return os.Rename(tmp, path)
 }

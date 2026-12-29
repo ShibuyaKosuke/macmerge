@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/ShibuyaKosuke/macmerge/internal/fileattr"
 )
 
 // ErrDestChanged は、コピーしている間に、ほかのアプリがコピー先を変えていたときのエラー。
@@ -91,7 +93,7 @@ func replace(in io.Reader, info fs.FileInfo, dst string, old fs.FileInfo) (err e
 		}
 	}()
 	if old != nil {
-		if err := keepAttrs(dst, old, tmp); err != nil {
+		if err := fileattr.Keep(dst, old, tmp); err != nil {
 			return err
 		}
 		if err := out.Chmod(old.Mode().Perm()); err != nil {
@@ -148,7 +150,7 @@ func copyError(err error, overwrite bool) error {
 	if overwrite {
 		state = "コピー先のファイルは元のままです"
 	}
-	if noSpace(err) {
+	if fileattr.NoSpace(err) {
 		if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
 			err = pe.Err // 一時ファイルの名前は見せない
 		}

@@ -1,6 +1,7 @@
 //go:build darwin || linux
 
-package folder
+// Package fileattr は、ファイルを入れ替えるときに、中身のほかの情報（持ち主、Finder のタグなど）を引き継ぐ。
+package fileattr
 
 import (
 	"bytes"
@@ -12,13 +13,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func noSpace(err error) bool {
+// NoSpace は、空き容量が足りないときのエラーかどうかを返す。
+func NoSpace(err error) bool {
 	return errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT)
 }
 
-// keepAttrs は、上書きされるファイル from の持ち主と拡張属性（Finder のタグなど）を、入れ替えるファイル to に移す。
+// Keep は、上書きされるファイル from の持ち主と拡張属性（Finder のタグなど）を、入れ替えるファイル to に移す。
 // 移せないもの（システムが管理する属性など）は飛ばし、空き容量が足りないときだけエラーにする。
-func keepAttrs(from string, info fs.FileInfo, to string) error {
+func Keep(from string, info fs.FileInfo, to string) error {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		if os.Chown(to, int(st.Uid), int(st.Gid)) != nil {
 			_ = os.Chown(to, -1, int(st.Gid)) // 持ち主は管理者しか変えられない
@@ -37,7 +39,7 @@ func keepAttrs(from string, info fs.FileInfo, to string) error {
 		if err != nil {
 			continue
 		}
-		if err := unix.Setxattr(to, name, value, 0); noSpace(err) {
+		if err := unix.Setxattr(to, name, value, 0); NoSpace(err) {
 			return err
 		}
 	}
