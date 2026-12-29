@@ -275,3 +275,58 @@ func TestLinksInsideDirs(t *testing.T) {
 		t.Errorf("up: %+v", up.Right)
 	}
 }
+
+// 読めないフォルダがあるとき、「差異なし」や「左だけにある」と報告せず、エラーの終了コードを返すこと
+func TestUnreadableDirs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root はどのフォルダも読める")
+	}
+	l, r := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(l, "s", "f"), "x")
+	write(t, filepath.Join(r, "s", "f"), "x")
+	write(t, filepath.Join(l, "same"), "x")
+	write(t, filepath.Join(r, "same"), "x")
+	chmod := func(path string, mode os.FileMode) {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+
+	chmod(filepath.Join(r, "s"), 0)
+	code, out, stderr := run(t, "--json", "--only-diff", "--hunks", l, r)
+	var rep DirReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if code != ExitError || !strings.Contains(stderr, "2 件を比べられませんでした") {
+		t.Errorf("code = %d, stderr = %q", code, stderr)
+	}
+	if want := (Summary{Total: 3, Identical: 1, Unreadable: 2}); rep.Summary != want {
+		t.Errorf("summary = %+v", rep.Summary)
+	}
+	if len(rep.Items) != 2 {
+		t.Fatalf("%s", out)
+	}
+	dir, file := rep.Items[0], rep.Items[1]
+	if dir.Path != "s" || dir.Status != "unreadable" || dir.Left.Kind != "directory" || dir.Right.Kind != "unreadableDirectory" || !strings.Contains(dir.Error, "右のフォルダ s を読めません") {
+		t.Errorf("%+v", dir)
+	}
+	if file.Path != "s/f" || file.Status != "unreadable" || file.Left == nil || file.Right != nil || !strings.Contains(file.Error, "右にあるか分かりません") {
+		t.Errorf("%+v", file)
+	}
+
+	// 名前しか分からないファイルに、大きさ 0 などのうその値を付けない
+	chmod(filepath.Join(r, "s"), 0o444)
+	_, out, _ = run(t, "--json", "--compact", "--only-diff", l, r)
+	if !strings.Contains(out, `"right":{"kind":"unreadableFile"}`) {
+		t.Errorf("%s", out)
+	}
+
+	// 比べるディレクトリ自体を読めないときは、中身が無いもの同士でも「差異なし」にしない
+	chmod(r, 0)
+	code, out, stderr = run(t, "--json", r, t.TempDir())
+	if code != ExitError || out != "" || !strings.Contains(stderr, "左のフォルダを読めません（読む権限がありません）") {
+		t.Errorf("code = %d, out = %q, stderr = %q", code, out, stderr)
+	}
+}
