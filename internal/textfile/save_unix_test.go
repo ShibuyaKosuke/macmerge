@@ -4,12 +4,15 @@ package textfile
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // limitFileSize は、size バイトより先の書き込みを失敗させる（ディスクがいっぱいになる代わり）。
@@ -104,6 +107,119 @@ func TestSaveFailsHalfway(t *testing.T) {
 					t.Error("保存し直した内容が違う")
 				}
 			})
+		}
+	}
+}
+
+// 書き込みが禁止されているファイルには、保存も上書き保存もせず、編集中の内容を残すこと。
+// 禁止を外せば、そのまま保存し直せること
+func TestSaveRefusesReadOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("管理者は、書き込みを禁止したファイルにも書ける")
+	}
+	for name, save := range map[string]func(*File) error{"保存": (*File).Save, "上書き保存": (*File).Overwrite} {
+		for _, link := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/リンク=%v", name, link), func(t *testing.T) {
+				real := writeTemp(t, []byte("protected\n"))
+				path := real
+				if link {
+					path = filepath.Join(filepath.Dir(real), "link")
+					if err := os.Symlink(real, path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Chmod(real, 0o444); err != nil {
+					t.Fatal(err)
+				}
+				before, names := mustStat(t, real), fileNames(t, filepath.Dir(real))
+				f, err := Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.Lines = []string{"mine"}
+				if err := save(f); !errors.Is(err, ErrReadOnly) {
+					t.Fatalf("err = %v, want ErrReadOnly", err)
+				}
+				after := mustStat(t, real)
+				if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) || string(mustRead(t, real)) != "protected\n" {
+					t.Error("元のファイルが変わった")
+				}
+				if got := fileNames(t, filepath.Dir(real)); got != names {
+					t.Errorf("ファイル = %q, want %q", got, names)
+				}
+
+				// 別ファイルには保存でき、その新しいファイルは編集できる
+				copied, err := f.SaveCopy()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(mustRead(t, copied)) != "mine\n" || mustStat(t, copied).Mode().Perm() != 0o644 {
+					t.Errorf("別ファイル: %q %v", mustRead(t, copied), mustStat(t, copied).Mode())
+				}
+
+				if err := os.Chmod(real, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := save(f); err != nil {
+					t.Fatal(err)
+				}
+				if string(mustRead(t, real)) != "mine\n" {
+					t.Error("保存し直した内容が違う")
+				}
+			})
+		}
+	}
+}
+
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+// 保存しても、Finder のタグなどの拡張属性と権限が残ること。何度保存しても、リンクから保存しても同じ
+func TestSaveKeepsAttrs(t *testing.T) {
+	attrs := map[string]string{"user.macmerge-tag": "赤\n6\x00bin", "user.macmerge-empty": "", "user.macmerge-long": strings.Repeat("x", 2000)}
+	real := writeTemp(t, []byte("old\n"))
+	for name, value := range attrs {
+		if err := unix.Setxattr(real, name, []byte(value), 0); err != nil {
+			t.Skipf("拡張属性を使えない環境: %v", err)
+		}
+	}
+	if err := os.Chmod(real, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(real), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{real, link} {
+		f, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, save := range []func(*File) error{(*File).Save, (*File).Overwrite} {
+			want := fmt.Sprint(filepath.Base(path), i)
+			f.Lines = []string{want}
+			if err := save(f); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(mustRead(t, real)); got != want+"\n" {
+				t.Errorf("中身 = %q, want %q", got, want)
+			}
+			if mode := mustStat(t, real).Mode(); mode != 0o640 {
+				t.Errorf("権限 = %v", mode)
+			}
+			for name, value := range attrs {
+				buf := make([]byte, 4096)
+				n, err := unix.Getxattr(real, name, buf)
+				if err != nil || string(buf[:n]) != value {
+					t.Errorf("%s: %q %v", name, buf[:max(n, 0)], err)
+				}
+			}
 		}
 	}
 }
