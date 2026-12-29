@@ -26,7 +26,7 @@ const (
 	Different
 	LeftOnly
 	RightOnly
-	Unreadable // 読めないフォルダなどがあり、比べられなかった
+	Unreadable // 読めないフォルダやファイルがあり、比べられなかった
 )
 
 func (s Status) String() string {
@@ -77,7 +77,11 @@ func (it Item) UnreadableReason() string {
 		case UnreadableFolder:
 			s = append(s, fmt.Sprintf("%sのフォルダ %s を読めません（%s）。", side.name, side.e.Blocked, Reason(side.e.Err)))
 		case UnreadableFile:
-			s = append(s, fmt.Sprintf("%sの %s の情報を読めません（%s）。", side.name, side.e.Blocked, Reason(side.e.Err)))
+			reason := Reason(side.e.Err)
+			if missing(side.e.Err) { // 比べている間に消えた
+				reason = "ファイルが見つかりません"
+			}
+			s = append(s, fmt.Sprintf("%sの %s を読めません（%s）。", side.name, side.e.Blocked, reason))
 		case Unknown:
 			s = append(s, fmt.Sprintf("%sのフォルダ %s を読めないため、この項目が%sにあるか分かりません（%s）。",
 				side.name, side.e.Blocked, side.name, Reason(side.e.Err)))
@@ -95,7 +99,7 @@ const (
 	Broken             // 開けないリンク（リンク切れ、自分自身へ戻るリンク、特殊なファイルへのリンク）
 
 	UnreadableFolder // フォルダはあるが、中を全部は読めない
-	UnreadableFile   // 名前は分かるが、ファイルの大きさや中身を調べられない
+	UnreadableFile   // ファイルはあるが、中身や大きさを調べられない
 	Unknown          // 読めないフォルダの中なので、あるかどうかも分からない（HasLeft / HasRight は false）
 )
 
@@ -309,58 +313,91 @@ func Compare(left, right string) ([]Item, error) {
 			it.Status = RightOnly
 		case !hasR:
 			it.Status = LeftOnly
-		case same(le, re, filepath.Join(left, filepath.FromSlash(k)), filepath.Join(right, filepath.FromSlash(k))):
-			it.Status = Identical
 		default:
-			it.Status = Different
+			same, lerr, rerr := same(le, re, filepath.Join(left, filepath.FromSlash(k)), filepath.Join(right, filepath.FromSlash(k)))
+			switch {
+			case lerr != nil || rerr != nil:
+				it.Status = Unreadable
+				it.Left.block(k, lerr)
+				it.Right.block(k, rerr)
+			case same:
+				it.Status = Identical
+			default:
+				it.Status = Different
+			}
 		}
 		items = append(items, it)
 	}
 	return items, nil
 }
 
-// same は左右の項目が同じかを返す。ファイルは中身で比べる（リンクなら、リンク先の中身）。
-// フォルダへのリンクと開けないリンクは、リンク先の場所だけで比べる。
-func same(l, r Entry, left, right string) bool {
-	switch {
-	case l.Kind != r.Kind:
-		return false
-	case l.Kind == File:
-		return l.size == r.size && SameContents(left, right)
-	case l.Link == r.Link:
-		return true
+// block は、中身を比べようとして err で読めなかったファイルに、その印を付ける（err が nil なら何もしない）。
+func (e *Entry) block(key string, err error) {
+	if err != nil {
+		e.Kind, e.Blocked, e.Err = UnreadableFile, key, err
 	}
-	return l.Kind == Folder && SameFile(left, right)
 }
 
-// SameContents は 2 つのファイルの中身がバイト単位で同じかを調べる。
+// same は左右の項目が同じかを返す。ファイルは中身で比べる（リンクなら、リンク先の中身）。
+// フォルダへのリンクと開けないリンクは、リンク先の場所だけで比べる。
+// ファイルを読めず、同じか違うかを決められないときは、左右それぞれのエラーを返す。大きさが違えば、読めなくても違うと分かる。
+func same(l, r Entry, left, right string) (same bool, lerr, rerr error) {
+	switch {
+	case l.Kind != r.Kind:
+		return false, nil, nil
+	case l.Kind == File:
+		if l.size != r.size {
+			return false, nil, nil
+		}
+		return CompareContents(left, right)
+	case l.Link == r.Link:
+		return true, nil, nil
+	}
+	return l.Kind == Folder && SameFile(left, right), nil, nil
+}
+
+// SameContents は 2 つのファイルの中身がバイト単位で同じかを調べる。読めないときも false を返す。
 func SameContents(a, b string) bool {
-	fa, err := os.Open(a)
-	if err != nil {
-		return false
+	same, _, _ := CompareContents(a, b)
+	return same
+}
+
+// CompareContents は 2 つのファイルの中身がバイト単位で同じかを調べる。
+// 違いが見つかる前に読めなくなったときは、false と、a と b それぞれのエラーを返す（読めた側は nil）。
+func CompareContents(a, b string) (same bool, aerr, berr error) {
+	fa, aerr := os.Open(a)
+	if aerr == nil {
+		defer fa.Close()
 	}
-	defer fa.Close()
-	fb, err := os.Open(b)
-	if err != nil {
-		return false
+	fb, berr := os.Open(b)
+	if berr == nil {
+		defer fb.Close()
 	}
-	defer fb.Close()
+	if aerr != nil || berr != nil {
+		return false, aerr, berr
+	}
 
 	bufA := make([]byte, 64*1024)
 	bufB := make([]byte, 64*1024)
 	for {
 		na, errA := io.ReadFull(fa, bufA)
 		nb, errB := io.ReadFull(fb, bufB)
-		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
-			return false
-		}
 		endA := errA == io.EOF || errA == io.ErrUnexpectedEOF
 		endB := errB == io.EOF || errB == io.ErrUnexpectedEOF
-		if endA || endB {
-			return endA && endB
+		if endA {
+			errA = nil
 		}
-		if errA != nil || errB != nil {
-			return false
+		if endB {
+			errB = nil
+		}
+		if errA != nil || errB != nil { // 途中までしか読めていないので、長さの違いは中身の違いではない
+			return false, errA, errB
+		}
+		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
+			return false, nil, nil
+		}
+		if endA || endB {
+			return endA && endB, nil, nil
 		}
 	}
 }

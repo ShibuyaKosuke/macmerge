@@ -107,6 +107,71 @@ func TestCompareUnreadableSubfolder(t *testing.T) {
 	}
 }
 
+// ファイルだけを読めず、同じか違うかが分からないとき、「相違」や「同一」にしないこと
+func TestCompareUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "A"), filepath.Join(dir, "B")
+	for _, name := range []string{"both", "left", "ok", "right", "size", "target"} {
+		write(t, filepath.Join(a, name), "same")
+		write(t, filepath.Join(b, name), "same")
+	}
+	write(t, filepath.Join(a, "diff"), "abc")
+	write(t, filepath.Join(b, "diff"), "abd")
+	write(t, filepath.Join(a, "only"), "x")
+	write(t, filepath.Join(b, "size"), "longer")
+	write(t, filepath.Join(a, "via"), "same")
+	symlink(t, "target", filepath.Join(b, "via"))
+	restrict(t, 0, filepath.Join(a, "both"), filepath.Join(b, "both"), filepath.Join(a, "left"), filepath.Join(b, "right"),
+		filepath.Join(a, "only"), filepath.Join(b, "size"), filepath.Join(b, "target"))
+
+	items, err := Compare(a, b)
+	// 大きさの違うファイル（size）と、片側にしか無いファイル（only）は、中身を読めなくても分かる
+	const want = "both:比較不可 diff:相違 left:比較不可 ok:同一 only:左のみ right:比較不可 size:相違 target:比較不可 via:比較不可"
+	if got := summary(items, err); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	for i, want := range map[int]struct {
+		left, right Kind
+		reason      string
+	}{
+		0: {UnreadableFile, UnreadableFile, "左の both を読めません（読む権限がありません）。右の both を読めません（読む権限がありません）。"},
+		2: {UnreadableFile, File, "左の left を読めません（読む権限がありません）。"},
+		5: {File, UnreadableFile, "右の right を読めません（読む権限がありません）。"},
+		6: {File, File, ""},
+		8: {File, UnreadableFile, "右の via を読めません（読む権限がありません）。"},
+	} {
+		it := items[i]
+		if it.Left.Kind != want.left || it.Right.Kind != want.right || it.UnreadableReason() != want.reason {
+			t.Errorf("%s: %+v %s", it.Rel, it, it.UnreadableReason())
+		}
+		if !it.HasLeft || !it.HasRight || it.LeftTime.IsZero() || it.RightTime.IsZero() {
+			t.Errorf("%s: 分かっていることまで消えた: %+v", it.Rel, it)
+		}
+	}
+	if it := items[8]; it.Right.Link != "target" {
+		t.Errorf("リンク先が消えた: %+v", it.Right)
+	}
+}
+
+// 比べている間に消えたり、読めなくなったりしたファイルを、「違う」としないこと（アクセス権を使わないので root でも試せる）
+func TestCompareContentsErrors(t *testing.T) {
+	dir := t.TempDir()
+	file, gone := filepath.Join(dir, "f"), filepath.Join(dir, "gone")
+	write(t, file, "x")
+	if same, aerr, berr := CompareContents(file, gone); same || aerr != nil || !errors.Is(berr, fs.ErrNotExist) {
+		t.Errorf("%v %v %v", same, aerr, berr)
+	}
+	// フォルダは、開けるが読めない
+	if same, aerr, berr := CompareContents(dir, file); same || aerr == nil || berr != nil {
+		t.Errorf("%v %v %v", same, aerr, berr)
+	}
+	e := Entry{}
+	e.block("f", &fs.PathError{Op: "open", Path: "/x", Err: fs.ErrNotExist})
+	if got := (Item{Left: e}).UnreadableReason(); got != "左の f を読めません（ファイルが見つかりません）。" {
+		t.Errorf("%s", got)
+	}
+}
+
 // 名前の一覧だけを読めるフォルダでは、名前は分かるので、片側にしか無いファイルはそのまま「左のみ」と分かること
 func TestCompareListOnlyFolder(t *testing.T) {
 	dir := t.TempDir()
@@ -122,7 +187,7 @@ func TestCompareListOnlyFolder(t *testing.T) {
 	if got := summary(items, err); got != "s/deep:比較不可 s/deep/g:比較不可 s/f:比較不可 s/new:左のみ" {
 		t.Fatalf("%s", got)
 	}
-	if it := items[2]; it.Right.Kind != UnreadableFile || !it.HasRight || it.UnreadableReason() != "右の s/f の情報を読めません（読む権限がありません）。" {
+	if it := items[2]; it.Right.Kind != UnreadableFile || !it.HasRight || it.UnreadableReason() != "右の s/f を読めません（読む権限がありません）。" {
 		t.Errorf("%+v %s", it, it.UnreadableReason())
 	}
 	if _, err := Resolve(b, "s/new"); !errors.Is(err, ErrNoAccess) {
