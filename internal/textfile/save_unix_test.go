@@ -17,6 +17,7 @@ import (
 
 // limitFileSize は、size バイトより先の書き込みを失敗させる（ディスクがいっぱいになる代わり）。
 // 返した関数を呼ぶか、テストが終わると、元に戻る。
+// go test が裏で書く記録（数百 KB）も止まるとテストが失敗するので、size はそれより十分大きくする。
 func limitFileSize(t *testing.T, size uint64) (restore func()) {
 	t.Helper()
 	var old syscall.Rlimit
@@ -82,10 +83,10 @@ func TestSaveFailsHalfway(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				edited := strings.Repeat("new\n", 50_000)
+				edited := strings.Repeat("new\n", 400_000)
 				f.Lines, f.TrailingNewline = strings.Split(strings.TrimSuffix(edited, "\n"), "\n"), true
 
-				restore := limitFileSize(t, 64<<10)
+				restore := limitFileSize(t, 1<<20)
 				if err := save(f); !errors.Is(err, syscall.EFBIG) {
 					t.Fatalf("err = %v", err)
 				}

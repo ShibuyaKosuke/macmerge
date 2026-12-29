@@ -1,0 +1,57 @@
+name: Mac のテスト
+
+# 非公開リポジトリの Mac は無料枠を Linux の約 10 倍使うので、動かす回数を絞っている
+on:
+  pull_request:
+    paths-ignore: ['**.md']
+  push:
+    # main のキャッシュは、どの PR からも使える。作り直しが要るときだけ動かす
+    branches: [main]
+    paths: [go.mod, go.sum, .github/workflows/mac-test.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じ PR に続けて push したら、古い方を止める
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: テストとビルド
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash # パイプの途中の失敗も、失敗にする
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          cache-dependency-path: go.sum
+      # -count=1 は、キャッシュにある前回の結果で済ませず、毎回動かすため
+      - name: テスト
+        run: go test -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: アプリのビルド
+        run: go build -o "$RUNNER_TEMP/macmerge" .
+      # 作成日や ACL は Mac でしか確かめられない。飛ばされたまま成功に見えないように知らせる
+      - name: 失敗したテストと飛ばされたテスト
+        if: ${{ !cancelled() }}
+        run: |
+          log="$RUNNER_TEMP/test.log"
+          [ -f "$log" ] || exit 0
+          count() { grep -cE "^ *--- $1:" "$log" || true; }
+          {
+            echo "成功 $(count PASS) / 失敗 $(count FAIL) / 飛ばし $(count SKIP)"
+            echo '```'
+            grep -E '^ *--- (FAIL|SKIP):|^(FAIL|panic:|testing:)' "$log" || echo 'なし'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$(count SKIP)" != 0 ]; then
+            echo "::warning::飛ばされたテストが $(count SKIP) 件あります"
+          fi

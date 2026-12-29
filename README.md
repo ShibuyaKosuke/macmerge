@@ -17,6 +17,8 @@ go run . a.txt b.txt # 2 つのファイルをすぐ比較（フォルダ 2 つ�
 go test ./...        # テスト
 ```
 
+PR を作るか PR に push すると、GitHub の Mac で同じテストとアプリのビルドが自動で動きます（README などの `.md` だけの変更では動きません）。
+
 ### .app にする
 
 ```bash
@@ -254,6 +256,7 @@ internal/ui/ime_darwin.go / .m   macOS の日本語入力（変換中の表示�
 internal/ui/rowwidget.go         差分 1 行を描くカスタムウィジェット
 internal/ui/overview.go          右端の差異マップ
 internal/ui/foldercompare.go     フォルダ比較ウィンドウ
+.github/workflows/mac-test.yml   GitHub の Mac で動かすテスト
 FyneApp.toml / Icon.png          .app 化の設定とアイコン
 ```
 
