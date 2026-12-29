@@ -3,8 +3,11 @@ package textfile
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -348,5 +351,39 @@ func TestNormalizeForJapaneseEncodings(t *testing.T) {
 	}
 	if got := (&File{}).Normalize(typed + "\x00"); got != typed {
 		t.Errorf("UTF-8 では変えない: %q", got)
+	}
+}
+
+// 前に残った書きかけの一時ファイルがあっても保存でき、そのあとには残らないこと
+func TestSaveClearsOldTemp(t *testing.T) {
+	path := writeTemp(t, []byte("old\n"))
+	if err := os.WriteFile(path+".macmerge-tmp", []byte("half written, longer than new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Lines[0] = "new"
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, path); string(got) != "new\n" {
+		t.Errorf("%q", got)
+	}
+	if _, err := os.Lstat(path + ".macmerge-tmp"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("一時ファイルが残った: %v", err)
+	}
+}
+
+// 空き容量が足りないときは、理由を日本語で伝え、もう無い一時ファイルの名前は出さないこと
+func TestSaveErrorNoSpace(t *testing.T) {
+	err := saveError(&fs.PathError{Op: "write", Path: "/x/f.macmerge-tmp", Err: syscall.ENOSPC})
+	if !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), "空き容量が足りない") || strings.Contains(err.Error(), "macmerge-tmp") {
+		t.Errorf("%v", err)
+	}
+	other := &fs.PathError{Op: "open", Path: "/x/f", Err: fs.ErrPermission}
+	if got := saveError(other); got != error(other) {
+		t.Errorf("ほかのエラーが変わった: %v", got)
 	}
 }
