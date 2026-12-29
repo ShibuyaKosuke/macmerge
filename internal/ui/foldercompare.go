@@ -41,7 +41,7 @@ type folderCompare struct {
 	counts   string // 画面の下に出す件数
 	table    *widget.Table
 	failed   *widget.Label   // 比べられなかったとき、一覧の代わりに出す
-	notice   *fyne.Container // 読めないフォルダがあることの知らせ。あるときだけ出す
+	notice   *fyne.Container // 読めないフォルダやファイルがあることの知らせ。あるときだけ出す
 	noticeOf *widget.Label
 	status   *widget.Label
 	progress *widget.ProgressBarInfinite
@@ -235,7 +235,7 @@ func (fv *folderCompare) applyFilter() {
 	unreadable := counts[folder.Unreadable]
 	if unreadable > 0 {
 		fv.counts = fmt.Sprintf("比較不可 %d   ", unreadable) + fv.counts
-		fv.noticeOf.SetText(fmt.Sprintf("読めないフォルダがあるため、%d 件を比べられませんでした。行を選ぶと、理由が画面の下に出ます。", unreadable))
+		fv.noticeOf.SetText(fmt.Sprintf("読めないフォルダやファイルがあるため、%d 件を比べられませんでした。行を選ぶと、理由が画面の下に出ます。", unreadable))
 	}
 	if fv.err != nil {
 		fv.counts = "比較できませんでした" // 0 件と出すと、違いが無いように見える

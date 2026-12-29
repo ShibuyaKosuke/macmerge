@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,7 +38,7 @@ const usage = `使い方:
   -h, --help    このヘルプを表示する
 
 終了コード:
-  0 = 差異なし / 1 = 差異あり / 2 = エラー（読めないフォルダがあり、比べきれなかったときも）
+  0 = 差異なし / 1 = 差異あり / 2 = エラー（読めないフォルダやファイルがあり、比べきれなかったときも）
 `
 
 // Options はコマンドラインオプション。
@@ -100,7 +101,7 @@ type EncodingInfo struct {
 // Item はディレクトリ比較の 1 ファイル分。
 type Item struct {
 	Path   string    `json:"path"`
-	Status string    `json:"status"` // identical | different | leftOnly | rightOnly | unreadable（読めないフォルダがあり、比べられない）
+	Status string    `json:"status"` // identical | different | leftOnly | rightOnly | unreadable（読めないフォルダやファイルがあり、比べられない）
 	Left   *FileInfo `json:"left,omitempty"`
 	Right  *FileInfo `json:"right,omitempty"`
 	Binary bool      `json:"binary,omitempty"`
@@ -119,7 +120,7 @@ type Summary struct {
 	LeftOnly  int `json:"leftOnly"`
 	RightOnly int `json:"rightOnly"`
 
-	Unreadable int `json:"unreadable"` // 読めないフォルダがあり、比べられなかった数
+	Unreadable int `json:"unreadable"` // 読めないフォルダやファイルがあり、比べられなかった数
 }
 
 // DirReport はディレクトリ比較の結果。
@@ -145,6 +146,8 @@ type FileReport struct {
 
 	Encodings   *Encodings   `json:"encodings,omitempty"`
 	LineEndings *LineEndings `json:"lineEndings,omitempty"`
+
+	unreadable bool // 読めないため、同じかどうか分からない（Error に理由がある）
 }
 
 // IsCLI は引数に --json があるか（GUI を起動せずに CLI として動くか）を返す。
@@ -226,7 +229,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			code = ExitDiff
 		}
 		if n := rep.Summary.Unreadable; n > 0 {
-			fmt.Fprintf(stderr, "読めないフォルダがあるため、%d 件を比べられませんでした\n", n)
+			fmt.Fprintf(stderr, "読めないフォルダやファイルがあるため、%d 件を比べられませんでした\n", n)
 			code = ExitError
 		}
 		report = rep
@@ -234,6 +237,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		rep := CompareFiles(left, right)
 		if !rep.Identical {
 			code = ExitDiff
+		}
+		if rep.unreadable {
+			fmt.Fprintln(stderr, rep.Error)
+			code = ExitError
 		}
 		report = rep
 	}
@@ -316,8 +323,12 @@ func CompareFiles(left, right string) FileReport {
 	rep := FileReport{Type: "file", Left: left, Right: right, Hunks: []Hunk{}}
 	rep.LeftInfo = fileInfo(left)
 	rep.RightInfo = fileInfo(right)
-	rep.Identical = folder.SameContents(left, right)
-	if rep.Identical {
+	same, lerr, rerr := folder.CompareContents(left, right)
+	if err := errors.Join(lerr, rerr); err != nil {
+		rep.Error, rep.unreadable = err.Error(), true
+		return rep
+	}
+	if rep.Identical = same; same {
 		return rep
 	}
 	d, err := compareText(left, right)

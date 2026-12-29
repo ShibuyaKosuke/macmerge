@@ -127,3 +127,38 @@ func TestRootRemovedBeforeRescan(t *testing.T) {
 		t.Errorf("一覧 = %v, 理由 = %s", fv.table.Visible(), fv.failed.Text)
 	}
 }
+
+// ファイルだけを読めないとき、「相違」ではなく「比較不可」とし、理由を出して、コピーと比較を断ること
+func TestUnreadableFileRow(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(left, "f"), "x")
+	writeFile(t, filepath.Join(right, "f"), "x")
+	restrict(t, filepath.Join(right, "f"), 0)
+	fv := openFolderTest(t, left, right)
+	if want := "比較不可 1   相違 0   左のみ 0   右のみ 0   同一 0"; fv.status.Text != want || !fv.notice.Visible() || linkNote(fv.visible[0]) != "（右は読めないファイル）" {
+		t.Errorf("status = %q, 知らせ = %v, %s", fv.status.Text, fv.notice.Visible(), linkNote(fv.visible[0]))
+	}
+
+	const reason = "右の f を読めません（読む権限がありません）"
+	selectRel(t, fv, "f")
+	if !strings.HasPrefix(fv.status.Text, reason) {
+		t.Errorf("status = %q", fv.status.Text)
+	}
+	for _, act := range []func(){
+		func() { fv.confirmCopy(true) }, func() { fv.confirmCopy(false) }, func() { fv.openRow(fv.selected) },
+	} {
+		act()
+		if msg := dialogText(fv); !strings.Contains(msg, reason) {
+			t.Errorf("dialog = %q", msg)
+		}
+		pressDialog(t, fv.win, "OK")
+	}
+
+	if err := os.Chmod(filepath.Join(right, "f"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fv.rescan()
+	if want := "相違 0   左のみ 0   右のみ 0   同一 1"; fv.status.Text != want || fv.notice.Visible() {
+		t.Errorf("status = %q, 知らせ = %v", fv.status.Text, fv.notice.Visible())
+	}
+}

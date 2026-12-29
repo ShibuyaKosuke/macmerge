@@ -481,7 +481,7 @@ func checkWritable(path string) error {
 
 // replaceFile は、data を同じフォルダの一時ファイルに全部書けてから、path と入れ替える。
 // 途中で失敗したときは、path は元のまま残し、書きかけの一時ファイルは消す。
-// 今あるファイルの持ち主、権限、拡張属性（Finder のタグなど）は、そのまま引き継ぐ。
+// 今あるファイルの持ち主、権限、拡張属性（Finder のタグなど）、作成日、ACL は、そのまま引き継ぐ。
 func replaceFile(path string, data []byte) (err error) {
 	tmp := path + ".macmerge-tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
@@ -494,11 +494,12 @@ func replaceFile(path string, data []byte) (err error) {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if info, err := os.Stat(path); err == nil {
-		if err := fileattr.Keep(path, info, tmp); err != nil {
+	old, statErr := os.Stat(path)
+	if statErr == nil {
+		if err := fileattr.Keep(path, old, tmp); err != nil {
 			return err
 		}
-		_ = out.Chmod(info.Mode().Perm())
+		_ = out.Chmod(old.Mode().Perm())
 	}
 	if _, err := out.Write(data); err != nil {
 		return err
@@ -510,7 +511,16 @@ func replaceFile(path string, data []byte) (err error) {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if statErr == nil {
+		if err := fileattr.KeepCreatedAndACL(path, old, tmp); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		fileattr.DropACL(tmp)
+		return err
+	}
+	return nil
 }
 
 // saveError は、空き容量が足りないときのエラーを、理由とファイルの状態が分かる文にする。

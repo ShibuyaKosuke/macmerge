@@ -330,3 +330,39 @@ func TestUnreadableDirs(t *testing.T) {
 		t.Errorf("code = %d, out = %q, stderr = %q", code, out, stderr)
 	}
 }
+
+// 中身を読めず、同じか違うかが分からないファイルを、「差異あり」と報告せず、エラーの終了コードを返すこと
+func TestUnreadableFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root はどのファイルも読める")
+	}
+	l, r := t.TempDir(), t.TempDir()
+	lf, rf := filepath.Join(l, "f"), filepath.Join(r, "f")
+	write(t, lf, "x")
+	write(t, rf, "x")
+	if err := os.Chmod(rf, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, stderr := run(t, "--json", "--hunks", l, r)
+	var dir DirReport
+	if err := json.Unmarshal([]byte(out), &dir); err != nil {
+		t.Fatal(err)
+	}
+	if code != ExitError || !strings.Contains(stderr, "1 件を比べられませんでした") || dir.Summary != (Summary{Total: 1, Unreadable: 1}) {
+		t.Errorf("code = %d, stderr = %q, %+v", code, stderr, dir.Summary)
+	}
+	it := dir.Items[0]
+	if it.Status != "unreadable" || it.Left.Kind != "" || it.Right.Kind != "unreadableFile" || it.Right.Size == nil || *it.Right.Size != 1 || !strings.Contains(it.Error, "右の f を読めません") {
+		t.Errorf("%s", out)
+	}
+
+	code, out, stderr = run(t, "--json", lf, rf)
+	var file FileReport
+	if err := json.Unmarshal([]byte(out), &file); err != nil {
+		t.Fatal(err)
+	}
+	if code != ExitError || file.Identical || file.Error == "" || !strings.Contains(stderr, rf) {
+		t.Errorf("code = %d, stderr = %q, %s", code, stderr, out)
+	}
+}
