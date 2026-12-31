@@ -35,6 +35,54 @@ ln -s /Applications/MacMerge.app/Contents/MacOS/macmerge /usr/local/bin/macmerge
 
 （`.app` 内の実行ファイル名が違う場合は `ls /Applications/MacMerge.app/Contents/MacOS/` で確認してください）
 
+## 配布用の dmg
+
+`make app` で作るアプリは、自分の Mac で使うためのものです。配布用には、Developer ID の署名と Apple の公証を済ませた `MacMerge-mac-arm64.dmg`（Apple シリコン、macOS 13 以降）を作ります。
+作り方は [stem-player](https://github.com/ShibuyaKosuke/stem-player) と同じで、release ブランチを切ると、GitHub の Mac が署名と公証をして Releases に置きます。
+
+### 最初の用意（1 回だけ）
+
+GitHub の Settings → Environments で環境 `release` を作り、Deployment branches and tags を `release/*` だけにして、次を登録します。
+stem-player で使っているものと同じでかまいません（登録したシークレットは GitHub から読み出せないので、元のファイルから登録し直します）。
+
+| 種類 | 名前 | 内容 |
+| --- | --- | --- |
+| シークレット | `MACOS_CERTIFICATE_P12` | Developer ID Application の証明書と秘密鍵の `.p12` を base64 にしたもの |
+| シークレット | `MACOS_CERTIFICATE_PASSWORD` | その `.p12` のパスワード |
+| シークレット | `NOTARY_KEY_P8` | App Store Connect の API キー（`.p8` ファイルの中身） |
+| 変数 | `NOTARY_KEY_ID` | API キーのキー ID |
+| 変数 | `NOTARY_ISSUER` | API キーの Issuer ID |
+
+- `.p12` は、「キーチェーンアクセス」の「自分の証明書」で Developer ID Application を選び、書き出して作ります。`base64 -i 証明書.p12 | pbcopy` でコピーできます。
+- `.p8` は、作ったときに 1 回しかダウンロードできません。なければ、App Store Connect の「ユーザとアクセス」→「統合」で新しいキーを作ります。
+- 非公開のリポジトリで環境を使うには、GitHub Pro が必要です。
+
+### 新しい版を公開する
+
+1. `FyneApp.toml` の `Version` を上げて main に入れます。
+2. その版の release ブランチを切ります。
+
+   ```bash
+   git switch main && git pull && git switch -c release/0.2.0 && git push -u origin release/0.2.0
+   ```
+
+3. GitHub Actions（「リリース」）が `.dmg` を作って確かめ、できたら、タグ（`v0.2.0`）を付けて Releases に置きます。
+
+main に入れただけでは、何も公開されません。ブランチ名と `Version` が違うときと、その版が公開済みのときは止まります。途中で失敗したときは、release ブランチに直しを入れて push するとやり直します（直しは main にも入れてください）。
+リポジトリが非公開のあいだは、Releases も自分にしか見えません。ほかの人には、ダウンロードした `.dmg` を渡します。
+
+### 手元で作る
+
+次の環境変数を付けて `make dmg` を実行すると、`dist/` に同じものができます。失敗したら、`.dmg` は残りません。
+
+```bash
+export SIGN_IDENTITY="Developer ID Application: …"
+export NOTARY_KEY=AuthKey_….p8 NOTARY_KEY_ID=… NOTARY_ISSUER=…   # App Store Connect の API キー
+make dmg
+```
+
+署名なしで中身だけ確かめるときは、`packaging/build_app.sh && packaging/make_dmg.sh` を使います（名前に `-unsigned` が付きます。配らないでください）。
+
 ## コマンドラインで使う（JSON 出力）
 
 `--json` を付けると GUI を起動せず、比較結果を JSON で標準出力に書き出します。
@@ -256,7 +304,10 @@ internal/ui/ime_darwin.go / .m   macOS の日本語入力（変換中の表示�
 internal/ui/rowwidget.go         差分 1 行を描くカスタムウィジェット
 internal/ui/overview.go          右端の差異マップ
 internal/ui/foldercompare.go     フォルダ比較ウィンドウ
+packaging/                       配布用のアプリと .dmg の作成・署名・公証・確認
 .github/workflows/mac-test.yml   GitHub の Mac で動かすテスト
+.github/workflows/app.yml        packaging を変えた PR で、.dmg を作れるか確かめる
+.github/workflows/release.yml    release ブランチから .dmg を作って Releases に置く
 FyneApp.toml / Icon.png          .app 化の設定とアイコン
 ```
 

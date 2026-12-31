@@ -1,4 +1,4 @@
-.PHONY: run test build cli app install tidy
+.PHONY: run test build cli app install dmg tidy
 
 tidy:            ## 依存関係を取得（最初に 1 回）
 	go mod tidy
@@ -21,3 +21,6 @@ app:             ## MacMerge.app を作る（fyne コマンドが必要）
 install: app     ## /Applications へコピー
 	rm -rf /Applications/MacMerge.app
 	cp -R MacMerge.app /Applications/
+
+dmg:             ## 署名と公証を済ませた、配布用の dmg を作る（README の「配布用の dmg」）
+	packaging/release_mac.sh

@@ -2,3 +2,4 @@
 /MacMerge.app
 *.macmerge-tmp
 /macmerge-cli
+/dist
