@@ -1,0 +1,32 @@
+name: dmg の手順のテスト
+
+# dmg の作り方を変えた PR でだけ動く。本物の証明書は使わず、dmg も残さない
+on:
+  pull_request:
+    paths: [scripts/**, Makefile, .github/workflows/dmg-test.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    name: 署名と dmg
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          cache-dependency-path: go.sum
+      - name: fyne コマンド
+        run: go install fyne.io/tools/cmd/fyne@v1.7.5
+      - name: テスト
+        run: scripts/dmg_test.sh

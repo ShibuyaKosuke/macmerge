@@ -35,6 +35,60 @@ ln -s /Applications/MacMerge.app/Contents/MacOS/macmerge /usr/local/bin/macmerge
 
 （`.app` 内の実行ファイル名が違う場合は `ls /Applications/MacMerge.app/Contents/MacOS/` で確認してください）
 
+### 配布用の dmg を作る
+
+ほかの人の Mac でも警告で止まらずに開けるように、Developer ID の署名と Apple の公証を済ませた dmg を作ります。
+証明書とパスワードは、自分の Mac のキーチェーンだけに置きます。リポジトリや GitHub には登録しません。
+
+#### 最初の用意（1 回だけ）
+
+Apple Developer Program への加入と Xcode が必要です。
+
+1. `.app` にするときと同じ `fyne` コマンドを入れる（上の「.app にする」）。
+2. アプリの ID を決める。`FyneApp.toml` の `ID` と `main.go` の `app.NewWithID` を、同じものに変える。
+   今の `com.example.macmerge` は見本で、配り始めたあとに変えると、別のアプリの扱いになる。
+3. Developer ID Application の証明書を作る。Xcode の Settings → Accounts でチームを選び、Manage Certificates… の「＋」から **Developer ID Application** を選ぶ。
+   作れるのは、チームの Account Holder（個人の加入なら本人）だけ。次のコマンドで `Developer ID Application: 名前 (チーム ID)` が出れば入っている。
+
+   ```bash
+   security find-identity -v -p codesigning
+   ```
+
+4. [Apple Account のページ](https://account.apple.com)の「アプリ用パスワード」で、公証に使うパスワードを作る。
+5. それをキーチェーンに保存する。`<…>` は自分のものに置き換える。パスワードは、実行したあとに聞かれるので、そこで貼り付ける（コマンドには書かない）。
+
+   ```bash
+   xcrun notarytool store-credentials macmerge-notary --apple-id <Apple Account のメール> --team-id <チーム ID>
+   ```
+
+証明書の秘密鍵は、なくすと作り直しになります。「キーチェーンアクセス」の「自分の証明書」から `.p12` に書き出して、安全な場所に控えておいてください。
+
+#### 作る
+
+```bash
+make dmg    # MacMerge-0.1.0-arm64.dmg ができる
+```
+
+アプリの作成、署名、Apple への送信と公証、確認までを続けて行います。Apple の待ち時間は、ふつう数分です。
+
+- 配布用の名前の dmg は、署名、公証、Gatekeeper の判定を全部確かめたあとにだけできます。途中で失敗したら、理由を出して止まります。
+- `MacMerge-…-unnotarized.dmg` は、公証を待っているファイルです。配らないでください。
+- 公証が 30 分で終わらなければ、いったん止まります。あとで `make dmg-finish` を実行すると、続きから進みます（初めてのときは、何時間もかかることがあります）。
+- できた dmg は、作った Mac と同じ種類の CPU 用です（Apple シリコンなら `arm64`）。Go 1.27 で作ると、macOS 13 以降で動きます。
+- 版を上げるときは、`FyneApp.toml` の `Version` を変えます。`Build` は、アプリを作るたびに `fyne` が 1 つ増やします。
+
+できた dmg は、あとからでも確かめられます。最後に「ほかの Mac でも開ける dmg です」と出れば、配れます。
+
+```bash
+make dmg-check DMG=MacMerge-0.1.0-arm64.dmg
+```
+
+| 設定 | 内容 |
+| --- | --- |
+| `SIGN_IDENTITY` | 使う証明書。Developer ID Application が 2 つ以上あるときに指定する |
+| `NOTARY_PROFILE` | 手順 5 で付けた名前（初期値は `macmerge-notary`） |
+| `NOTARY_TIMEOUT` | 公証を待つ時間（初期値は `30m`） |
+
 ## コマンドラインで使う（JSON 出力）
 
 `--json` を付けると GUI を起動せず、比較結果を JSON で標準出力に書き出します。
@@ -256,7 +310,10 @@ internal/ui/ime_darwin.go / .m   macOS の日本語入力（変換中の表示�
 internal/ui/rowwidget.go         差分 1 行を描くカスタムウィジェット
 internal/ui/overview.go          右端の差異マップ
 internal/ui/foldercompare.go     フォルダ比較ウィンドウ
+scripts/dmg.sh                   配布用の dmg の作成・署名・公証・確認
+scripts/dmg_test.sh              その手順のテスト（GitHub の Mac で動かす）
 .github/workflows/mac-test.yml   GitHub の Mac で動かすテスト
+.github/workflows/dmg-test.yml   dmg の作り方を変えた PR でだけ動かすテスト
 FyneApp.toml / Icon.png          .app 化の設定とアイコン
 ```
 

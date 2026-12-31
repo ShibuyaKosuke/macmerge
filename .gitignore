@@ -2,3 +2,5 @@
 /MacMerge.app
 *.macmerge-tmp
 /macmerge-cli
+/MacMerge-*.dmg
+/MacMerge-*.dmg.id
