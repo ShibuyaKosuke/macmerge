@@ -6,7 +6,7 @@
 #   scripts/dmg.sh check FILE   できた dmg を、ほかの Mac で開けるか確かめる
 #
 # 途中で失敗したら 0 以外で終わる。配布用の名前の dmg は、全部を確かめたあとにだけできる。
-# macOS に入っている bash 3.2 で動くように書く。
+# macOS に入っている bash 3.2 で動くように書く（変数のすぐ後ろが日本語なら、${名前} と囲む）。
 set -euo pipefail
 
 profile="${NOTARY_PROFILE:-macmerge-notary}"
@@ -88,7 +88,7 @@ finish() {
     *)
       xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || true
       rm -f "$pending" "$pending.id"
-      die "公証に通りませんでした（$status）。理由は上の記録の issues にあります" ;;
+      die "公証に通りませんでした（${status}）。理由は上の記録の issues にあります" ;;
   esac
 
   say "公証のチケットを付けています"
@@ -116,7 +116,7 @@ build() {
   # 時間のかかるビルドより先に、証明書と公証の用意を確かめる
   identity=$(find_identity)
   xcrun notarytool history --keychain-profile "$profile" >/dev/null ||
-    die "公証に使う「$profile」が使えません（README の「最初の用意」）"
+    die "公証に使う「${profile}」が使えません（README の「最初の用意」）"
   if grep -q '^ *ID *= *"com\.example\.' FyneApp.toml; then
     echo "注意: アプリの ID が見本の com.example のままです。配り始めたあとに変えると、別のアプリの扱いになります" >&2
   fi

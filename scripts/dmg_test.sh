@@ -74,7 +74,7 @@ must_fail() {
   local want=$1
   shift
   if "$@" >"$tmp/log" 2>&1; then fail "成功してしまった: $*"; fi
-  grep -q "$want" "$tmp/log" || fail "「$want」が出ない: $*"
+  grep -q "$want" "$tmp/log" || fail "「${want}」が出ない: $*"
   [ ! -e "$dmg" ] || fail "$dmg が残っている: $*"
 }
 must_pass() { "$@" >"$tmp/log" 2>&1 || fail "$*"; }
