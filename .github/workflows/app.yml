@@ -1,0 +1,40 @@
+name: 配布用のアプリ
+
+# 配布用の .dmg の作り方（packaging）を変えた PR でだけ、作れることを確かめる。「リリース」も同じものを作って確かめる。
+# 本物の証明書は使わず、できた .dmg も残さない
+on:
+  pull_request:
+    paths:
+      - packaging/**
+      - .github/workflows/app.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: Mac 用の .dmg を作る
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          cache-dependency-path: go.sum
+      - name: fyne コマンド
+        run: go install fyne.io/tools/cmd/fyne@v1.7.5
+      - name: 署名なしで作って確かめる
+        run: |
+          packaging/build_app.sh dist
+          packaging/make_dmg.sh dist
+          packaging/check_mac_app.sh dist/MacMerge-mac-arm64-unsigned.dmg
+      - name: 署名と公証の手順のテスト
+        run: packaging/test_release.sh

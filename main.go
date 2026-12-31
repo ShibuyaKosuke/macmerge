@@ -18,7 +18,7 @@ func main() {
 	if cli.IsCLI(os.Args[1:]) {
 		os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	a := app.NewWithID("com.example.macmerge")
+	a := app.NewWithID("com.shibuyakosuke.macmerge")
 	ui.ShowStart(a, os.Args[1:])
 	a.Run()
 }
