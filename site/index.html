@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacMerge — 左右を並べて、違うところだけ直す</title>
+<meta name="description" content="2つのファイルやフォルダを左右に並べて比べ、違うところだけを直したりコピーしたりできる、Mac 用の無料アプリ。Shift_JIS や EUC-JP、改行コードの違いも扱えます。MIT ライセンスのオープンソースです。">
+<meta property="og:title" content="MacMerge — 左右を並べて、違うところだけ直す">
+<meta property="og:description" content="2つのファイルやフォルダを左右に並べて比べ、違うところだけを直せる、Mac 用の無料アプリ。">
+<meta property="og:url" content="https://shibuyakosuke.github.io/macmerge/">
+<meta property="og:image" content="https://shibuyakosuke.github.io/macmerge/images/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="MacMerge。左右を並べて、違うところだけ直す。ファイル比較の画面">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ja_JP">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://shibuyakosuke.github.io/macmerge/">
+<link rel="icon" href="images/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <nav class="nav" aria-label="サイト">
+    <a class="brand" href="./"><img src="images/icon.svg" alt="" width="28" height="28">MacMerge</a>
+    <a href="#features-title">機能</a>
+    <a href="#install">インストール</a>
+    <a href="https://github.com/ShibuyaKosuke/macmerge">GitHub</a>
+  </nav>
+  <div class="hero-text">
+    <h1><span>左右を並べて、</span><span><mark>違うところ</mark>だけ</span><span>直す。</span></h1>
+    <p class="lead">2つのファイルやフォルダを比べて、違いを見つけ、その場で直したり、反対側へコピーしたり。Windows の WinMerge のような使い心地を目指した、Mac 用の無料アプリです。</p>
+    <p class="actions">
+      <a class="button primary" href="https://github.com/ShibuyaKosuke/macmerge/releases/latest/download/MacMerge-mac-arm64.dmg">Mac 版をダウンロード<!-- release --></a>
+      <a class="button" href="#install">インストールの手順</a>
+    </p>
+  </div>
+</header>
+
+<main>
+  <figure class="shot shot-main">
+    <img src="images/main.webp" alt="MacMerge のファイル比較の画面。左右に並んだ PHP のコードで、違う行が黄色、その中の違う文字がオレンジになり、片側にしかない行の反対側は灰色になっている" width="2400" height="1580">
+    <figcaption>違う行は黄色、行の中で違う文字はオレンジ。中央の矢印を押すと、その差異だけを反対側へコピーします。</figcaption>
+  </figure>
+
+  <section class="features" aria-labelledby="features-title">
+    <h2 id="features-title">できること</h2>
+
+    <div class="feature-pair">
+    <div class="feature">
+      <div class="feature-text">
+        <h3>比べながら、その場で直す</h3>
+        <p>左右どちらも、比較画面でそのまま編集できます。入力するたびに、差分も新しくなります。</p>
+        <ul>
+          <li>差異は1か所ずつでも、全部まとめてでもコピーできる</li>
+          <li>入力もコピーも、1,000回まで元に戻せる</li>
+          <li>空白や、大文字・小文字の違いを無視して比べられる</li>
+          <li>右端の差異マップで、離れた違いへすぐ移動</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="feature">
+      <div class="feature-text">
+        <h3>日本語の古いファイルも、そのまま</h3>
+        <p>文字コードと改行コードを自動で見分け、元と同じ形式で保存します。</p>
+        <ul>
+          <li>UTF-8（BOM 付きも）・Shift_JIS・EUC-JP・UTF-16</li>
+          <li>LF と CRLF。混ざっているファイルは、行ごとの改行を保つ</li>
+          <li>文字コードや改行だけの違いも、見落とさないように知らせる</li>
+          <li>「右の改行を左に合わせる」で、改行だけをそろえられる</li>
+        </ul>
+      </div>
+    </div>
+    </div>
+
+    <div class="feature with-image">
+      <div class="feature-text">
+        <h3>フォルダごと比べる</h3>
+        <p>サブフォルダの中まで調べて、違うファイルと、片側にしかないファイルを色分けして並べます。</p>
+        <ul>
+          <li>ダブルクリックで、そのファイルの比較を開く</li>
+          <li>ファイルを左右へコピー（上書きの前に確認）</li>
+          <li>「同一を隠す」で、違いのあるものだけを表示</li>
+          <li>読めなかったファイルは「同じ」とせず、理由を表示</li>
+        </ul>
+      </div>
+      <img src="images/folder.webp" alt="フォルダ比較の画面。ファイルの一覧に「同一」「相違」「左のみ」「右のみ」の結果と、左右の更新日時が色分けして並んでいる" width="2200" height="1280" loading="lazy">
+    </div>
+
+    <div class="feature with-image">
+      <div class="feature-text">
+        <h3>検索と置換</h3>
+        <p>⌘F で、左右のうち編集している側を検索します。打つたびに、見つかった所が緑色になります。</p>
+        <ul>
+          <li>正規表現、単語単位、大文字・小文字の区別</li>
+          <li>「すべて置換」も、1回の ⌘Z で元に戻せる</li>
+          <li>⌘L で行番号へ移動</li>
+        </ul>
+      </div>
+      <img src="images/find.webp" alt="検索と置換の欄を開いた画面。「$total」が右側のファイルで緑色に示され、件数が出ている" width="2400" height="1740" loading="lazy">
+    </div>
+
+    <div class="feature with-image">
+      <div class="feature-text">
+        <h3>ターミナルからも使う</h3>
+        <p><code>--json</code> を付けると、画面を開かずに、比べた結果を JSON で書き出します。スクリプトに組み込めます。</p>
+        <ul>
+          <li>終了コードは <code>diff</code> と同じ。0 は差異なし、1 は差異あり、2 はエラー</li>
+          <li><code>--hunks</code> で、行ごとの差分も出力</li>
+        </ul>
+        <p class="more"><a href="https://github.com/ShibuyaKosuke/macmerge#コマンドラインで使うjson-出力">オプションと出力の説明</a></p>
+      </div>
+<pre tabindex="0"><code><span class="prompt">$</span> cd /Applications/MacMerge.app/Contents/MacOS
+<span class="prompt">$</span> ./macmerge --json --only-diff ~/A ~/B
+{
+  "type": "directory",
+  …
+  "items": [
+    { "path": "new.txt", "status": "rightOnly", … },
+    { "path": "src/main.go", "status": "different", … }
+  ]
+}</code></pre>
+    </div>
+  </section>
+
+  <section class="keys" aria-labelledby="keys-title">
+    <h2 id="keys-title">よく使うショートカット</h2>
+    <dl>
+      <div><dt><kbd>⌥↑</kbd> <kbd>⌥↓</kbd></dt><dd>前・次の差異へ</dd></div>
+      <div><dt><kbd>⌥→</kbd> <kbd>⌥←</kbd></dt><dd>差異を右・左へコピー</dd></div>
+      <div><dt><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></dt><dd>元に戻す・やり直す</dd></div>
+      <div><dt><kbd>⌘F</kbd> <kbd>⌥⌘F</kbd></dt><dd>検索・置換</dd></div>
+      <div><dt><kbd>⌘L</kbd></dt><dd>行番号へ移動</dd></div>
+      <div><dt><kbd>⌘S</kbd></dt><dd>保存</dd></div>
+    </dl>
+  </section>
+
+  <section class="facts" aria-labelledby="facts-title">
+    <h2 id="facts-title">使う前に知っておくこと</h2>
+    <dl>
+      <div>
+        <dt>ファイルは、どこにも送りません</dt>
+        <dd>比較も保存も、すべてお使いの Mac の中で行います。アプリがインターネットに接続することはありません。</dd>
+      </div>
+      <div>
+        <dt>無料で、ソースコードを公開しています</dt>
+        <dd>MIT ライセンスのオープンソースです。不具合や要望は <a href="https://github.com/ShibuyaKosuke/macmerge/issues">GitHub の Issues</a> で受け付けています。</dd>
+      </div>
+      <div>
+        <dt>大事なファイルを壊さないために</dt>
+        <dd>比較中にほかのアプリがファイルを変更していたら、保存の前に確認します。コピーは全部書き終えてから入れ替えるので、途中で失敗しても元のファイルが残ります。</dd>
+      </div>
+      <div>
+        <dt>まだできないこと</dt>
+        <dd>3つのファイルの比較、画像やバイナリの中身の比較、コードの色分け、フォルダ比較で除外するファイルの指定には、まだ対応していません。隠しファイルは比較の対象外です。</dd>
+      </div>
+      <div>
+        <dt>WinMerge との関係</dt>
+        <dd>WinMerge の操作を手本にした、別のアプリです。WinMerge の開発元とは関係がなく、そのコードも使っていません。</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-title">
+    <h2 id="install-title">インストール</h2>
+    <div class="platform">
+      <p class="requires">Apple シリコン（M1 以降）の Mac、macOS 13 以降。.dmg ファイル、約 20MB</p>
+      <p><a class="button primary" href="https://github.com/ShibuyaKosuke/macmerge/releases/latest/download/MacMerge-mac-arm64.dmg">Mac 版をダウンロード<!-- release --></a></p>
+      <ol>
+        <li><p>ダウンロードしたファイルを開き、「MacMerge」を「アプリケーション」へドラッグします。</p></li>
+        <li><p>「アプリケーション」の MacMerge を開きます。初めてのときは、インターネットからダウンロードしたアプリだと確認されるので、「開く」を押します（Apple の公証を受けています）。</p></li>
+        <li><p>比べたい2つのファイルかフォルダを、ウィンドウへドラッグして「比較」を押します。</p></li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <p>MacMerge は <a href="https://github.com/ShibuyaKosuke">ShibuyaKosuke</a> が作っているオープンソースのアプリです（MIT ライセンス）。画面は <a href="https://fyne.io">Fyne</a> で作りました。</p>
+  <p>画面写真のファイルは、説明のために作った架空のものです。</p>
+</footer>
+</body>
+</html>

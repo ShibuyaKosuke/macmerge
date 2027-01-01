@@ -104,6 +104,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write  # リリースを作るのに必要
+      actions: write  # 紹介ページを公開し直すのに必要
     env:
       VERSION: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -121,3 +122,5 @@ jobs:
           含まれるソフトウェアとライセンスは、.dmg の中の「ライセンス.txt」にあります。
           N
           gh release create "v$VERSION" dist/MacMerge-mac-arm64.dmg --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MacMerge $VERSION" --notes-file notes.md --generate-notes
+      - name: 紹介ページを公開し直す（ダウンロードボタンの版と日時を新しくする）
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main || echo "::warning::紹介ページを公開し直せませんでした。Actions の「紹介ページ」を手で実行してください"
