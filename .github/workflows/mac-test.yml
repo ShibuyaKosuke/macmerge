@@ -3,7 +3,7 @@ name: Mac のテスト
 # 非公開リポジトリの Mac は無料枠を Linux の約 10 倍使うので、動かす回数を絞っている
 on:
   pull_request:
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', 'site/**', .github/workflows/pages.yml]
   push:
     # main のキャッシュは、どの PR からも使える。作り直しが要るときだけ動かす
     branches: [main]
